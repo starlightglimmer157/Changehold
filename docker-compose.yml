@@ -88,11 +88,14 @@ services:
       # Only the runtime role's password: the backend cannot migrate or administer.
       SENTINEL_DB_APP_PASSWORD: ${SENTINEL_DB_APP_PASSWORD:?Set SENTINEL_DB_APP_PASSWORD in .env}
       SENTINEL_ENVIRONMENT: ${SENTINEL_ENVIRONMENT:-development}
+      # Read once at startup; after editing the policy run `docker compose restart backend`.
+      SENTINEL_POLICY_FILE: /etc/sentinel/policy.yaml
       PYTHONDONTWRITEBYTECODE: "1"
     ports:
       - "127.0.0.1:${SENTINEL_API_PORT:-8081}:8081"
     volumes:
       - ./backend/src:/app/backend/src:ro
+      - ${SENTINEL_POLICY_HOST_FILE:-./examples/policies/sample.yaml}:/etc/sentinel/policy.yaml:ro
     security_opt:
       - no-new-privileges:true
     depends_on:

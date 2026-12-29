@@ -17,7 +17,7 @@ from sentinel.identity.http import AuthenticatedAgentDep
 from sentinel.identity.schemas import IssueToken, RegisterPrincipal
 from sentinel.identity.tokens import generate_token, token_digest
 from sentinel.main import create_app
-from tests.integration.conftest import Server
+from tests.integration.conftest import SAMPLE_POLICY, Server
 
 pytestmark = pytest.mark.integration
 
@@ -108,6 +108,7 @@ def test_backend_exposes_no_identity_routes(
         "SENTINEL_DB_SSLMODE": "disable",
         "SENTINEL_DB_APP_PASSWORD": server.app.password.get_secret_value(),
         "SENTINEL_ENVIRONMENT": "development",
+        "SENTINEL_POLICY_FILE": str(SAMPLE_POLICY),
     }.items():
         monkeypatch.setenv(name, value)
     app = create_app()

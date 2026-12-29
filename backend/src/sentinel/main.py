@@ -11,12 +11,16 @@ from sentinel.config import Settings
 from sentinel.db.config import DatabaseSettings, runtime_credentials
 from sentinel.db.database import Database
 from sentinel.identity.authentication import TokenAuthenticator
+from sentinel.policy.loader import load_active_policy
 
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Settings are read and the pool is opened here, at startup, never at import time. Startup
     # fails if the database is unreachable or misconfigured. Migrations are not run.
+    # The policy is loaded first and never reloaded: with no valid policy the backend does not
+    # start at all (fail closed, SPEC §15). Changing it requires a restart.
+    app.state.policy = load_active_policy()
     database = Database(DatabaseSettings(), runtime_credentials())
     await run_in_threadpool(database.open)
     app.state.database = database
