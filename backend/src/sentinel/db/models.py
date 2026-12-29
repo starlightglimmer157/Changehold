@@ -70,6 +70,23 @@ class Approval(_Row):
     expires_at: AwareDatetime | None
 
 
+class TokenAuthRecord(_Row):
+    """Everything authentication needs about one token, read in a single query."""
+
+    token_id: UUID
+    principal_id: UUID
+    principal_name: str
+    expires_at: AwareDatetime
+    token_revoked_at: AwareDatetime | None
+    principal_revoked_at: AwareDatetime | None
+    checked_at: AwareDatetime  # PostgreSQL's now(): the clock expiry is judged against
+
+
+class TokenRevocation(_Row):
+    revoked_at: AwareDatetime
+    newly_revoked: bool
+
+
 class AuditEvent(_Row):
     id: UUID
     event_type: str

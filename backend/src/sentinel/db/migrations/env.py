@@ -45,7 +45,7 @@ def _run_offline() -> None:
         dialect_name="postgresql",
         literal_binds=True,
         version_table_schema=SCHEMA,
-        transaction_per_migration=True,
+        transaction_per_migration=False,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -58,7 +58,9 @@ def _run_online() -> None:
             context.configure(
                 connection=connection,
                 version_table_schema=SCHEMA,
-                transaction_per_migration=True,
+                # One transaction for the whole command: a multi-revision upgrade or
+                # downgrade applies completely or not at all (PostgreSQL DDL is transactional).
+                transaction_per_migration=False,
             )
             with context.begin_transaction():
                 context.run_migrations()

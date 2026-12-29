@@ -10,6 +10,7 @@ from sentinel import health
 from sentinel.config import Settings
 from sentinel.db.config import DatabaseSettings, runtime_credentials
 from sentinel.db.database import Database
+from sentinel.identity.authentication import TokenAuthenticator
 
 
 @asynccontextmanager
@@ -19,6 +20,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     database = Database(DatabaseSettings(), runtime_credentials())
     await run_in_threadpool(database.open)
     app.state.database = database
+    app.state.authenticator = TokenAuthenticator(database)
     try:
         yield
     finally:
