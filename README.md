@@ -3,9 +3,10 @@
 A self-hosted change-control platform for AI agents. The goal: review the change, control the
 execution, verify the outcome. See [docs/SPEC.md](docs/SPEC.md) for the full specification.
 
-> **Status: B0 (foundation).** There is a health endpoint, a frontend shell and a PostgreSQL
-> container. No authentication, policy, approvals, connectors, audit or MCP support exists yet,
-> so Sentinel Gate currently protects nothing. Do not expose it to a network.
+> **Status: B1 (persistence).** There is a health endpoint, a frontend shell and a PostgreSQL
+> schema for agents, tokens, actions, approvals and audit events, accessed through restricted
+> database roles. No authentication, policy, approvals, connectors or MCP support exists yet, so
+> Sentinel Gate currently protects nothing. Do not expose it to a network.
 
 ## Prerequisites
 
@@ -20,7 +21,7 @@ execution, verify the outcome. See [docs/SPEC.md](docs/SPEC.md) for the full spe
 Commands below are PowerShell. On macOS or Linux, use `cp` in place of `Copy-Item`.
 
 ```powershell
-Copy-Item .env.example .env   # then set POSTGRES_PASSWORD in .env
+Copy-Item .env.example .env   # then fill in the three passwords in .env
 
 cd backend
 uv sync --locked
@@ -29,18 +30,31 @@ npm ci
 cd ..
 ```
 
-Generate a password with `python -c "import secrets; print(secrets.token_hex(24))"`.
+`.env` needs three different passwords: `POSTGRES_PASSWORD`, `SENTINEL_DB_MIGRATOR_PASSWORD` and
+`SENTINEL_DB_APP_PASSWORD`. Generate each with
+`python -c "import secrets; print(secrets.token_urlsafe(32))"`.
 
 ## Run with Docker Compose
 
-Starts PostgreSQL and the backend:
+The first time, and after pulling a new migration, set up the database. Each step runs as a
+different database identity ([why](docs/ARCHITECTURE.md#three-database-identities)):
 
 ```powershell
-docker compose up --build --wait
+docker compose up -d --wait postgres
+docker compose run --rm db-bootstrap    # roles and schema (bootstrap superuser); safe to re-run
+docker compose run --rm db-migrate      # tables (migrator role): alembic upgrade head
+```
+
+Then start the backend, which connects as the runtime role:
+
+```powershell
+docker compose up -d --build --wait
 curl.exe http://127.0.0.1:8081/health   # {"status":"ok","service":"sentinel-gate"}
 docker compose logs -f backend
 docker compose down                     # keeps the database volume
 ```
+
+The backend refuses to start until `db-bootstrap` has run. Migrations never run automatically.
 
 Both ports are published on `127.0.0.1` only: the backend on 8081 and PostgreSQL on 5433 (5432
 inside the container). Change them with `SENTINEL_API_PORT` and `POSTGRES_PORT`. If you change the
@@ -51,20 +65,39 @@ A variable already set in your shell overrides the value in `.env`. If Compose u
 port, check `Get-ChildItem Env:POSTGRES_*, Env:SENTINEL_*`, then remove the stale variable or open
 a new terminal.
 
-PostgreSQL applies `POSTGRES_PASSWORD` only when it first creates the volume.
+PostgreSQL applies `POSTGRES_PASSWORD` only when it first creates the volume. Changing
+`SENTINEL_DB_*_PASSWORD` later is fine: run `db-bootstrap` again to apply the new values.
 `docker compose down --volumes` deletes the volume **and all data in it**.
 
-The backend does not connect to PostgreSQL yet; that starts in B1.
+### Upgrading an existing B0 setup
+
+Add `SENTINEL_DB_MIGRATOR_PASSWORD`, `SENTINEL_DB_APP_PASSWORD`, `SENTINEL_DB_HOST`,
+`SENTINEL_DB_PORT` and `SENTINEL_DB_NAME` to your `.env` (see `.env.example`). Then run the three
+setup commands above and `docker compose up -d --build --wait`. Your volume and its
+`POSTGRES_USER` stay as they are.
 
 ## Run locally
 
-Backend (stop the Compose backend first, as both use port 8081):
+Start PostgreSQL and set up the database with Compose as above. Then run the backend on the host
+(stop the Compose backend first, as both use port 8081):
 
 ```powershell
 cd backend
 # Use a forward slash: uv reads the backslash in ..\.env as an escape character.
 uv run --env-file ../.env uvicorn --factory sentinel.main:create_app --reload --port 8081
 ```
+
+Migrations can also run from the host, as the migrator role:
+
+```powershell
+uv run --env-file ../.env alembic upgrade head      # apply
+uv run --env-file ../.env alembic current           # show the applied revision
+uv run alembic upgrade head --sql                   # print the SQL without connecting
+uv run --env-file ../.env alembic downgrade base    # drop the schema; refused if any table has rows
+```
+
+On the host, one `.env` holds both role passwords. In Compose, each container receives only its
+own.
 
 Frontend, in a second terminal:
 
@@ -92,7 +125,8 @@ defaults to `development`.
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy
-uv run pytest
+uv run pytest                          # needs Docker for the integration tests
+uv run pytest -m "not integration"     # unit tests only, no Docker
 
 # in frontend/
 npm run format:check
@@ -104,11 +138,17 @@ npm run build
 docker compose config --quiet
 ```
 
-`uv run ruff format .` and `npm run format` apply formatting. CI runs these checks and starts the
-Compose stack; see [.github/workflows/ci.yml](.github/workflows/ci.yml).
+Integration tests start their own PostgreSQL 18 container through Testcontainers, with data on
+tmpfs. They never touch the development database, its volume or your `.env`; the test setup
+clears every `SENTINEL_*` variable first.
+
+`uv run ruff format .` and `npm run format` apply formatting. CI runs these checks, then runs the
+Compose setup steps and confirms the backend connects as `sentinel_app`; see
+[.github/workflows/ci.yml](.github/workflows/ci.yml).
 
 ## Documentation
 
 - [Specification](docs/SPEC.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Learning log](docs/LEARNING.md)
+- [Decision records](docs/decisions/)

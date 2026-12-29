@@ -2,6 +2,94 @@
 
 Newest batch goes at the top. Each entry covers the concepts, the decisions and what remains weak.
 
+## B1: Persistence layer
+
+Decisions and their reasons are in
+[decisions/0001-persistence-layer.md](decisions/0001-persistence-layer.md). This entry explains
+the ideas behind them.
+
+### How a write travels
+
+1. A caller opens `with database.transaction() as conn:`. psycopg borrows a pooled connection
+   and sends `BEGIN`.
+2. A repository function sends fixed SQL with `%s` placeholders. psycopg transmits the values
+   separately from the SQL text, so input is never parsed as SQL.
+3. PostgreSQL checks constraints and the runtime role's grants, fills in defaults (`uuidv7()`,
+   `now()`, `state = 'planned'`, the plan hash) and returns the row (`RETURNING`).
+4. psycopg builds a frozen Pydantic model from the row (`class_row`).
+5. When the block ends, psycopg sends `COMMIT`. If it raised, psycopg sends `ROLLBACK` and
+   re-raises. Either way the connection goes back to the pool clean.
+
+### Concepts
+
+**Connection pool.** Opening a PostgreSQL connection costs a network round trip, authentication
+and a server process. A pool keeps a few connections open and lends them out.
+`ConnectionPool(open=False)` means creating the object does nothing. `open(wait=True)` connects
+and raises if it cannot, which is how startup fails closed.
+
+**Explicit transactions.** Connections use `autocommit=True`, so nothing is grouped into a
+transaction by accident. Every transaction is a visible `transaction()` block, and repositories
+never commit. Two writes in one block succeed or fail together.
+
+**Least privilege with roles.** In PostgreSQL, a role is a user. The superuser bypasses every
+check. Sentinel splits power across three roles, so a bug or a stolen credential in the backend
+reaches only `SELECT` and `INSERT`. It cannot reach `DROP`, `UPDATE` or other databases.
+
+**Ownership and grants.** The owner of a table can do anything to it, including granting rights
+to others. The migrator owns the schema and its tables. The runtime role holds only what the
+migration grants it. Ownership is why the migrator, not the runtime role, runs migrations.
+
+**Column-level grants.** `GRANT INSERT (name) ON principals` lets the runtime role supply `name`
+but not `id` or `created_at`. The database therefore assigns trusted values such as identifiers,
+timestamps and the initial state, and application code cannot forge them.
+
+**Constraints as the last line of defence.** Foreign keys, unique keys and check constraints run
+inside PostgreSQL, for every client, in every transaction. Application checks can be bypassed by
+a bug or by another tool; these cannot. The tests run as the owner role so that grants do not
+hide a missing constraint.
+
+**Composite foreign keys.** `FOREIGN KEY (token_id, principal_id) REFERENCES agent_tokens (id,
+principal_id)` means "this token, and it belongs to this agent". One constraint rules out a whole
+class of mix-ups. The approval's `(action_id, plan_hash)` key works the same way.
+
+**Generated columns.** `plan_hash ... GENERATED ALWAYS AS (sha256(plan_canonical))` is
+computed by PostgreSQL and cannot be written. The stored hash always matches the stored bytes.
+
+**Hashing tokens.** Store `sha256(token)`, not the token. A database leak then reveals nothing
+usable, because nobody can reverse SHA-256 or guess a 256-bit random value. Slow hashes such as
+bcrypt exist for human passwords, which have low entropy, and are unnecessary here.
+
+**SCRAM passwords.** Bootstrap computes the SCRAM-SHA-256 verifier on the client and sends only
+that, so the plaintext role password never reaches the server or its logs.
+
+**Migrations.** A migration is a versioned, reviewed script that moves the schema from one
+revision to the next. Alembic records the current revision in `sentinel.alembic_version`. The
+backend never migrates at startup. A schema change should be a deliberate operator action.
+
+**UUIDv7.** These identifiers begin with a timestamp. They are unique without coordination and
+roughly ordered by creation time, which keeps B-tree indexes compact.
+
+**Integration tests with Testcontainers.** The tests start a throwaway PostgreSQL 18 container,
+so they exercise the real behaviour of grants, triggers and constraints. Mocks would only echo
+our own assumptions back.
+
+### What we found while testing
+
+PostgreSQL silently casts a text parameter to `bytea`. A 32-character raw token passed as a
+`str` would have passed the 32-byte length check and been stored. `add_agent_token` now rejects
+anything that is not a 32-byte `bytes` digest, and a test covers it.
+
+### Limitations
+
+- The backend, migrations and bootstrap share one `.env` on the host. Only Compose separates
+  the credentials per process.
+- A superuser can still alter or delete audit events by disabling the trigger. Tamper evidence
+  comes with hash chaining in B11, and it still requires anchoring outside the database.
+- No statement or idle-in-transaction timeouts yet (B5).
+- The backend does not check at startup that migrations are applied. Queries against missing
+  tables fail with an error.
+- Operator identity is unverified text until human accounts exist (B8).
+
 ## B0: Foundation
 
 ### How a status check travels
