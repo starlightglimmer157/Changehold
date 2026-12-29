@@ -1,0 +1,221 @@
+"""Data access for the runtime role.
+
+Each function runs fixed, parameterized SQL on a connection the caller obtained from
+``Database.transaction()``. Functions never commit or roll back: the caller's transaction block
+decides. They hold no business rules. Workflows such as token validation (B2) and state
+transitions (B5) belong to their own modules and call these functions.
+
+Integrity is enforced by the schema (constraints and grants), not here. These functions add
+checks only where PostgreSQL would otherwise silently accept bad input: naive datetimes (read as
+UTC) and text passed as a token hash (cast to bytea).
+"""
+
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from psycopg import Connection
+from psycopg.rows import class_row
+from psycopg.types.json import Jsonb
+
+from sentinel.db.models import (
+    Action,
+    ActorType,
+    AgentToken,
+    Approval,
+    ApprovalDecision,
+    AuditEvent,
+    Principal,
+)
+
+MAX_AUDIT_EVENTS_PER_PAGE = 500
+TOKEN_HASH_BYTES = 32
+
+
+def _require_aware(value: datetime | None, name: str) -> None:
+    if value is not None and value.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware")
+
+
+def _one[T](row: T | None) -> T:
+    if row is None:
+        raise RuntimeError("INSERT ... RETURNING produced no row")
+    return row
+
+
+# --- Principals ---------------------------------------------------------------------------
+
+
+def add_principal(conn: Connection[Any], *, name: str) -> Principal:
+    with conn.cursor(row_factory=class_row(Principal)) as cur:
+        cur.execute(
+            "INSERT INTO sentinel.principals (name) VALUES (%s)"
+            " RETURNING id, name, created_at, revoked_at",
+            (name,),
+        )
+        return _one(cur.fetchone())
+
+
+def get_principal(conn: Connection[Any], principal_id: UUID) -> Principal | None:
+    with conn.cursor(row_factory=class_row(Principal)) as cur:
+        cur.execute(
+            "SELECT id, name, created_at, revoked_at FROM sentinel.principals WHERE id = %s",
+            (principal_id,),
+        )
+        return cur.fetchone()
+
+
+# --- Agent tokens -------------------------------------------------------------------------
+
+
+def add_agent_token(
+    conn: Connection[Any], *, principal_id: UUID, token_hash: bytes, expires_at: datetime
+) -> AgentToken:
+    """Store a token's SHA-256 hash. The raw token must never be passed to the database."""
+    # PostgreSQL silently casts text to bytea, so a raw token passed as str of the right length
+    # would otherwise be stored. Only a 32-byte digest is accepted.
+    if not isinstance(token_hash, bytes) or len(token_hash) != TOKEN_HASH_BYTES:
+        raise ValueError(f"token_hash must be a {TOKEN_HASH_BYTES}-byte SHA-256 digest")
+    _require_aware(expires_at, "expires_at")
+    with conn.cursor(row_factory=class_row(AgentToken)) as cur:
+        cur.execute(
+            "INSERT INTO sentinel.agent_tokens (principal_id, token_hash, expires_at)"
+            " VALUES (%s, %s, %s)"
+            " RETURNING id, principal_id, created_at, expires_at, revoked_at",
+            (principal_id, token_hash, expires_at),
+        )
+        return _one(cur.fetchone())
+
+
+def get_agent_token(conn: Connection[Any], token_id: UUID) -> AgentToken | None:
+    with conn.cursor(row_factory=class_row(AgentToken)) as cur:
+        cur.execute(
+            "SELECT id, principal_id, created_at, expires_at, revoked_at"
+            " FROM sentinel.agent_tokens WHERE id = %s",
+            (token_id,),
+        )
+        return cur.fetchone()
+
+
+# --- Actions ------------------------------------------------------------------------------
+
+
+def add_action(
+    conn: Connection[Any],
+    *,
+    principal_id: UUID,
+    token_id: UUID,
+    connector: str,
+    tool: str,
+    plan_canonical: bytes,
+    expires_at: datetime,
+) -> Action:
+    """Store a plan. The new action is always ``planned``; PostgreSQL computes ``plan_hash``."""
+    _require_aware(expires_at, "expires_at")
+    with conn.cursor(row_factory=class_row(Action)) as cur:
+        cur.execute(
+            "INSERT INTO sentinel.actions"
+            " (principal_id, token_id, connector, tool, plan_canonical, expires_at)"
+            " VALUES (%s, %s, %s, %s, %s, %s)"
+            " RETURNING id, principal_id, token_id, connector, tool, state, plan_canonical,"
+            " plan_hash, created_at, expires_at",
+            (principal_id, token_id, connector, tool, plan_canonical, expires_at),
+        )
+        return _one(cur.fetchone())
+
+
+def get_action(conn: Connection[Any], action_id: UUID) -> Action | None:
+    with conn.cursor(row_factory=class_row(Action)) as cur:
+        cur.execute(
+            "SELECT id, principal_id, token_id, connector, tool, state, plan_canonical,"
+            " plan_hash, created_at, expires_at FROM sentinel.actions WHERE id = %s",
+            (action_id,),
+        )
+        return cur.fetchone()
+
+
+# --- Approvals ----------------------------------------------------------------------------
+
+
+def add_approval(
+    conn: Connection[Any],
+    *,
+    action_id: UUID,
+    plan_hash: bytes,
+    decision: ApprovalDecision,
+    operator_id: str,
+    expires_at: datetime | None,
+) -> Approval:
+    """Record a decision. The schema rejects a hash the action does not store, and a second
+    decision for the same action. Checking the action's state is B5's job."""
+    _require_aware(expires_at, "expires_at")
+    with conn.cursor(row_factory=class_row(Approval)) as cur:
+        cur.execute(
+            "INSERT INTO sentinel.approvals"
+            " (action_id, plan_hash, decision, operator_id, expires_at)"
+            " VALUES (%s, %s, %s, %s, %s)"
+            " RETURNING id, action_id, plan_hash, decision, operator_id, decided_at, expires_at",
+            (action_id, plan_hash, decision, operator_id, expires_at),
+        )
+        return _one(cur.fetchone())
+
+
+def get_approval_for_action(conn: Connection[Any], action_id: UUID) -> Approval | None:
+    with conn.cursor(row_factory=class_row(Approval)) as cur:
+        cur.execute(
+            "SELECT id, action_id, plan_hash, decision, operator_id, decided_at, expires_at"
+            " FROM sentinel.approvals WHERE action_id = %s",
+            (action_id,),
+        )
+        return cur.fetchone()
+
+
+# --- Audit events -------------------------------------------------------------------------
+
+
+def append_audit_event(
+    conn: Connection[Any],
+    *,
+    event_type: str,
+    actor_type: ActorType,
+    principal_id: UUID | None = None,
+    token_id: UUID | None = None,
+    operator_id: str | None = None,
+    action_id: UUID | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> AuditEvent:
+    """Append an event. Callers must redact metadata first (redaction arrives in B11)."""
+    with conn.cursor(row_factory=class_row(AuditEvent)) as cur:
+        cur.execute(
+            "INSERT INTO sentinel.audit_events"
+            " (event_type, actor_type, principal_id, token_id, operator_id, action_id, metadata)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s)"
+            " RETURNING id, event_type, actor_type, principal_id, token_id, operator_id,"
+            " action_id, metadata, created_at",
+            (
+                event_type,
+                actor_type,
+                principal_id,
+                token_id,
+                operator_id,
+                action_id,
+                Jsonb(metadata if metadata is not None else {}),
+            ),
+        )
+        return _one(cur.fetchone())
+
+
+def list_audit_events_for_action(
+    conn: Connection[Any], action_id: UUID, *, limit: int = 100
+) -> list[AuditEvent]:
+    """Events for one action, oldest first, at most ``limit`` (1 to 500)."""
+    if not 1 <= limit <= MAX_AUDIT_EVENTS_PER_PAGE:
+        raise ValueError(f"limit must be between 1 and {MAX_AUDIT_EVENTS_PER_PAGE}")
+    with conn.cursor(row_factory=class_row(AuditEvent)) as cur:
+        cur.execute(
+            "SELECT id, event_type, actor_type, principal_id, token_id, operator_id, action_id,"
+            " metadata, created_at FROM sentinel.audit_events WHERE action_id = %s"
+            " ORDER BY created_at, id LIMIT %s",
+            (action_id, limit),
+        )
+        return cur.fetchall()

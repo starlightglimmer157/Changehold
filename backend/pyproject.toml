@@ -4,9 +4,13 @@ version = "0.1.0"
 description = "Self-hosted change-control platform for AI agents."
 requires-python = ">=3.12"
 dependencies = [
+    "alembic>=1.16",
     "fastapi>=0.115",
+    "psycopg-pool>=3.3",
+    "psycopg[binary]>=3.3",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
+    "sqlalchemy>=2.0",
     "uvicorn>=0.32",
 ]
 
@@ -16,6 +20,7 @@ dev = [
     "mypy>=1.13",
     "pytest>=8.3",
     "ruff>=0.8",
+    "testcontainers>=4.16",
 ]
 
 [build-system]
@@ -24,6 +29,10 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = "sentinel"
+
+[tool.alembic]
+# Migrations ship inside the package. Run them explicitly: `uv run alembic upgrade head`.
+script_location = "sentinel.db:migrations"
 
 [tool.ruff]
 line-length = 100
@@ -46,4 +55,7 @@ plugins = ["pydantic.mypy"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["--strict-markers", "--strict-config"]
+markers = [
+    "integration: needs Docker; starts a disposable PostgreSQL container",
+]
 filterwarnings = ["error"]
