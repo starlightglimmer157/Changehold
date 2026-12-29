@@ -1,12 +1,25 @@
-
 # Development environment. Not a production deployment.
+#
+# Database setup is explicit and runs once (and again after a new migration):
+#   docker compose up -d --wait postgres
+#   docker compose run --rm db-bootstrap   # roles and schema, as the bootstrap superuser
+#   docker compose run --rm db-migrate     # tables, as the migrator role
+#   docker compose up -d --build --wait    # backend, as the runtime role
 name: sentinel-gate
+
+# Where every Sentinel process finds the database inside the Compose network.
+x-database: &database
+  SENTINEL_DB_HOST: postgres
+  SENTINEL_DB_PORT: "5432"
+  SENTINEL_DB_NAME: ${POSTGRES_DB:-sentinel}
+  SENTINEL_DB_SSLMODE: disable  # traffic stays on the private Compose network
 
 services:
   postgres:
     image: postgres:18.7-alpine
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-sentinel}
+      # The bootstrap superuser. Only db-bootstrap receives its credentials.
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_DB: ${POSTGRES_DB:-sentinel}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see .env.example)}
     ports:
@@ -23,7 +36,39 @@ services:
       retries: 10
       start_period: 10s
 
+  db-bootstrap:
+    image: sentinel-gate-backend:dev
+    build: .
+    profiles: [setup]
+    command: ["python", "-m", "sentinel.db.bootstrap"]
+    environment:
+      <<: *database
+      SENTINEL_DB_BOOTSTRAP_USER: ${POSTGRES_USER:-postgres}
+      SENTINEL_DB_BOOTSTRAP_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      SENTINEL_DB_MIGRATOR_PASSWORD: ${SENTINEL_DB_MIGRATOR_PASSWORD:?Set SENTINEL_DB_MIGRATOR_PASSWORD in .env}
+      SENTINEL_DB_APP_PASSWORD: ${SENTINEL_DB_APP_PASSWORD:?Set SENTINEL_DB_APP_PASSWORD in .env}
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  db-migrate:
+    image: sentinel-gate-backend:dev
+    build: .
+    profiles: [setup]
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      <<: *database
+      SENTINEL_DB_MIGRATOR_PASSWORD: ${SENTINEL_DB_MIGRATOR_PASSWORD:?Set SENTINEL_DB_MIGRATOR_PASSWORD in .env}
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   backend:
+    image: sentinel-gate-backend:dev
     build: .
     # Reloads when files in backend/src change.
     # Rebuild after dependency changes.
@@ -36,6 +81,9 @@ services:
       - --reload
       - --reload-dir=/app/backend/src
     environment:
+      <<: *database
+      # Only the runtime role's password: the backend cannot migrate or administer.
+      SENTINEL_DB_APP_PASSWORD: ${SENTINEL_DB_APP_PASSWORD:?Set SENTINEL_DB_APP_PASSWORD in .env}
       SENTINEL_ENVIRONMENT: ${SENTINEL_ENVIRONMENT:-development}
       PYTHONDONTWRITEBYTECODE: "1"
     ports:
