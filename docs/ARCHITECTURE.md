@@ -90,7 +90,8 @@ principals 1──* agent_tokens 1──* actions 1──0..1 approvals
 - `actions.plan_hash` is computed by PostgreSQL from the stored plan bytes. An approval
   references `(action_id, plan_hash)`, so it can bind only to the hash actually stored.
 - Deletes are restricted everywhere. Audit events reject `UPDATE`, `DELETE` and `TRUNCATE` from
-  every role except a superuser, who can disable the trigger.
+  every role. The runtime role cannot change this. The migrator, as table owner, and a superuser
+  can deliberately disable the trigger.
 
 Columns, constraints and the reasoning behind each choice are in
 [decisions/0001-persistence-layer.md](decisions/0001-persistence-layer.md).

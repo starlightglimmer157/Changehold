@@ -93,7 +93,7 @@ Migrations can also run from the host, as the migrator role:
 uv run --env-file ../.env alembic upgrade head      # apply
 uv run --env-file ../.env alembic current           # show the applied revision
 uv run alembic upgrade head --sql                   # print the SQL without connecting
-uv run --env-file ../.env alembic downgrade base    # drop the schema; refused if any table has rows
+uv run --env-file ../.env alembic downgrade base    # drop the tables; refused if any has rows
 ```
 
 On the host, one `.env` holds both role passwords. In Compose, each container receives only its

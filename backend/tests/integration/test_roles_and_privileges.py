@@ -109,11 +109,25 @@ def _runtime(database: Database, query: Any, params: Any = None) -> None:
         "CREATE TABLE public.extra (id int)",
         "CREATE TEMP TABLE extra (id int)",
         "DROP TABLE sentinel.audit_events",
+        "ALTER TABLE sentinel.audit_events DISABLE TRIGGER audit_events_append_only",
     ],
 )
 def test_runtime_role_is_denied(database: Database, query: Any) -> None:
     with pytest.raises(errors.InsufficientPrivilege):
         _runtime(database, query)
+
+
+def test_runtime_role_cannot_grant_itself_more(database: Database) -> None:
+    # Without grant rights PostgreSQL only warns ("no privileges were granted"), so check the
+    # outcome rather than expecting an error.
+    with database.transaction() as conn:
+        conn.execute("GRANT UPDATE, DELETE ON sentinel.audit_events TO sentinel_app")
+        granted = _scalar(
+            conn,
+            "SELECT has_table_privilege('sentinel_app', 'sentinel.audit_events', 'UPDATE')"
+            " OR has_table_privilege('sentinel_app', 'sentinel.audit_events', 'DELETE')",
+        )
+    assert granted is False
 
 
 @pytest.mark.parametrize(

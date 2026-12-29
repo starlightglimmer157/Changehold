@@ -39,6 +39,7 @@ services:
   db-bootstrap:
     image: sentinel-gate-backend:dev
     build: .
+    pull_policy: build  # a local image; never look for it on Docker Hub
     profiles: [setup]
     command: ["python", "-m", "sentinel.db.bootstrap"]
     environment:
@@ -56,6 +57,7 @@ services:
   db-migrate:
     image: sentinel-gate-backend:dev
     build: .
+    pull_policy: build  # a local image; never look for it on Docker Hub
     profiles: [setup]
     command: ["alembic", "upgrade", "head"]
     environment:
@@ -70,6 +72,7 @@ services:
   backend:
     image: sentinel-gate-backend:dev
     build: .
+    pull_policy: build  # a local image; never look for it on Docker Hub
     # Reloads when files in backend/src change.
     # Rebuild after dependency changes.
     command:

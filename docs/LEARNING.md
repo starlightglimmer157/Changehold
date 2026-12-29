@@ -83,8 +83,9 @@ anything that is not a 32-byte `bytes` digest, and a test covers it.
 
 - The backend, migrations and bootstrap share one `.env` on the host. Only Compose separates
   the credentials per process.
-- A superuser can still alter or delete audit events by disabling the trigger. Tamper evidence
-  comes with hash chaining in B11, and it still requires anchoring outside the database.
+- The migrator (as table owner) or a superuser can disable the audit trigger and then alter or
+  delete events. The runtime role cannot. Tamper evidence comes with hash chaining in B11, and it
+  still requires anchoring outside the database.
 - No statement or idle-in-transaction timeouts yet (B5).
 - The backend does not check at startup that migrations are applied. Queries against missing
   tables fail with an error.

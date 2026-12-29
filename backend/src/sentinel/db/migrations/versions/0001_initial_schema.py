@@ -149,7 +149,8 @@ UPGRADE = [
         ON sentinel.audit_events (token_id, principal_id)
     """,
     "CREATE INDEX audit_events_created_at_idx ON sentinel.audit_events (created_at)",
-    # Append-only, even for the owning role. A superuser can still disable the trigger.
+    # Rejects UPDATE, DELETE and TRUNCATE from every role, including the owner. The owner
+    # (sentinel_migrator) or a superuser can still disable the trigger deliberately.
     """
     CREATE FUNCTION sentinel.audit_events_append_only() RETURNS trigger
         LANGUAGE plpgsql SET search_path = pg_catalog AS $$

@@ -66,8 +66,9 @@ SPEC.md leaves these points open or unspecified. Each entry gives the choice and
   events in one transaction still get distinct, ordered times.
 - **Audit retention:** audit events are append-only. The runtime role lacks the privileges, and
   a statement trigger rejects `UPDATE`, `DELETE` and `TRUNCATE` from any role, including the
-  owner. Neither stops a superuser, who can disable the trigger (SPEC §11). Hash chaining
-  belongs to B11.
+  owner. The runtime role cannot disable the trigger. The owner (`sentinel_migrator`) and a
+  superuser can, so the trigger stops accidents and application bugs, not a deliberate operator
+  (SPEC §11). Hash chaining belongs to B11.
 - **Downgrade** of the initial migration drops the schema objects, but refuses if any table
   contains rows. Destroying data requires removing the database volume deliberately.
 
