@@ -26,6 +26,8 @@ from sentinel.db.models import (
     ApprovalDecision,
     AuditEvent,
     Principal,
+    TokenAuthRecord,
+    TokenRevocation,
 )
 
 MAX_AUDIT_EVENTS_PER_PAGE = 500
@@ -41,6 +43,16 @@ def _one[T](row: T | None) -> T:
     if row is None:
         raise RuntimeError("INSERT ... RETURNING produced no row")
     return row
+
+
+def transaction_now(conn: Connection[Any]) -> datetime:
+    """PostgreSQL's ``now()``: the start of the current transaction, the same value column
+    defaults such as ``created_at`` receive."""
+    row = conn.execute("SELECT now()").fetchone()
+    if row is None:
+        raise RuntimeError("SELECT now() produced no row")
+    value: datetime = row[0]
+    return value
 
 
 # --- Principals ---------------------------------------------------------------------------
@@ -61,6 +73,15 @@ def get_principal(conn: Connection[Any], principal_id: UUID) -> Principal | None
         cur.execute(
             "SELECT id, name, created_at, revoked_at FROM sentinel.principals WHERE id = %s",
             (principal_id,),
+        )
+        return cur.fetchone()
+
+
+def get_principal_by_name(conn: Connection[Any], name: str) -> Principal | None:
+    with conn.cursor(row_factory=class_row(Principal)) as cur:
+        cur.execute(
+            "SELECT id, name, created_at, revoked_at FROM sentinel.principals WHERE name = %s",
+            (name,),
         )
         return cur.fetchone()
 
@@ -92,6 +113,34 @@ def get_agent_token(conn: Connection[Any], token_id: UUID) -> AgentToken | None:
         cur.execute(
             "SELECT id, principal_id, created_at, expires_at, revoked_at"
             " FROM sentinel.agent_tokens WHERE id = %s",
+            (token_id,),
+        )
+        return cur.fetchone()
+
+
+def find_token_for_authentication(
+    conn: Connection[Any], token_hash: bytes
+) -> TokenAuthRecord | None:
+    """Look a token up by digest (unique index) together with its principal's status."""
+    with conn.cursor(row_factory=class_row(TokenAuthRecord)) as cur:
+        cur.execute(
+            "SELECT t.id AS token_id, t.principal_id, p.name AS principal_name, t.expires_at,"
+            " t.revoked_at AS token_revoked_at, p.revoked_at AS principal_revoked_at,"
+            " now() AS checked_at"
+            " FROM sentinel.agent_tokens t JOIN sentinel.principals p ON p.id = t.principal_id"
+            " WHERE t.token_hash = %s",
+            (token_hash,),
+        )
+        return cur.fetchone()
+
+
+def revoke_agent_token(conn: Connection[Any], token_id: UUID) -> TokenRevocation | None:
+    """Revoke through ``sentinel.revoke_agent_token`` (migration 0002). Returns ``None`` for an
+    unknown token. Revoking twice keeps the first ``revoked_at``."""
+    with conn.cursor(row_factory=class_row(TokenRevocation)) as cur:
+        cur.execute(
+            "SELECT token_revoked_at AS revoked_at, newly_revoked"
+            " FROM sentinel.revoke_agent_token(%s)",
             (token_id,),
         )
         return cur.fetchone()
