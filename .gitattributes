@@ -1,0 +1,2 @@
+# Keep LF in the working tree so formatters and container files behave the same on Windows.
+* text=auto eol=lf

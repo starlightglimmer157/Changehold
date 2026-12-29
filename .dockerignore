@@ -1,0 +1,6 @@
+# Allowlist: only what the Dockerfile copies can enter the build context.
+*
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/src
+**/__pycache__
