@@ -18,7 +18,7 @@ Human browser ──> React UI ──> admin API ┘        │
 |---|---|---|
 | `config`, `health`, `main` | Settings, liveness, app assembly | **B0 (built)** |
 | `db` | State storage: roles, schema, migrations, data access | **B1 (built)** |
-| `identity` | Agent and human identity | B2, B8 |
+| `identity`, `cli` | Agent identity: tokens, authentication, revocation | **B2 (built)**; humans in B8 |
 | `policy` | Default-deny evaluation | B3 |
 | `connectors` | Resolve, plan, apply | B4, B6, B7 |
 | `actions` | State machine, approval binding, claims | B5 |
@@ -74,8 +74,9 @@ with database.transaction() as conn:   # BEGIN
 | Runtime | `sentinel_app` | The backend only | `SELECT`; `INSERT` on chosen columns; nothing else |
 
 The runtime role cannot update, delete, truncate, create objects, or choose identifiers,
-timestamps or an action's initial state. Each batch that needs more (for example token
-revocation in B2) grants the specific columns in its migration.
+timestamps or an action's initial state. Each batch that needs more grants the narrowest
+capability in its own migration. B2's revocation is a single-purpose function, not an `UPDATE`
+grant (see below).
 
 ### Schema
 
@@ -95,6 +96,37 @@ principals 1──* agent_tokens 1──* actions 1──0..1 approvals
 
 Columns, constraints and the reasoning behind each choice are in
 [decisions/0001-persistence-layer.md](decisions/0001-persistence-layer.md).
+
+## Agent identity (`sentinel.identity`)
+
+| Module | Responsibility |
+|---|---|
+| `tokens.py` | Token format (`sgat_` + 256 random bits), generation with `secrets`, SHA-256 digest |
+| `schemas.py` | Validated inputs and results, including `AuthenticatedAgent` |
+| `service.py` | Register principals, issue and revoke tokens. One transaction each, audited |
+| `authentication.py` | `TokenAuthenticator`: turns a bearer token into `AuthenticatedAgent` or one uniform error |
+| `http.py` | `AuthenticatedAgentDep`, a FastAPI dependency returning 401 for every failure |
+| `../cli.py` | `python -m sentinel.cli`: the operator interface for the service functions |
+
+Layering: CLI or HTTP route → service or authenticator → repositories → PostgreSQL. Interfaces
+never run SQL, and services never see HTTP.
+
+```text
+Authorization: Bearer sgat_...
+  → format check        malformed: reject, no query
+  → SHA-256 digest      the raw token goes no further
+  → one indexed lookup  token row + principal status + PostgreSQL now()
+  → revoked? principal revoked? expired?  any: reject (audited, rate-limited)
+  → AuthenticatedAgent(principal_id, principal_name, token_id)
+```
+
+The agent's identity comes only from this path, never from request arguments (SPEC §6.1).
+B10 will apply the dependency to the MCP endpoint; no route uses it yet.
+
+**Revocation** goes through `sentinel.revoke_agent_token(uuid)` (migration 0002), a
+`SECURITY DEFINER` function owned by the migrator. It can only set `revoked_at = now()` on an
+unrevoked token. The runtime role may execute it but still has no `UPDATE` privilege anywhere,
+so it cannot un-revoke, backdate or alter any other column.
 
 ## Ports
 

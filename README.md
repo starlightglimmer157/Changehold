@@ -3,10 +3,10 @@
 A self-hosted change-control platform for AI agents. The goal: review the change, control the
 execution, verify the outcome. See [docs/SPEC.md](docs/SPEC.md) for the full specification.
 
-> **Status: B1 (persistence).** There is a health endpoint, a frontend shell and a PostgreSQL
-> schema for agents, tokens, actions, approvals and audit events, accessed through restricted
-> database roles. No authentication, policy, approvals, connectors or MCP support exists yet, so
-> Sentinel Gate currently protects nothing. Do not expose it to a network.
+> **Status: B2 (agent identity).** Agents can be registered and issued revocable, expiring
+> bearer tokens from the command line, and the backend can authenticate them. Nothing uses that
+> authentication yet: there is no policy, approval, connector or MCP endpoint, and no human
+> login. Sentinel Gate currently protects nothing. Do not expose it to a network.
 
 ## Prerequisites
 
@@ -110,6 +110,25 @@ Open <http://localhost:5173>. The header shows whether the backend is reachable.
 runs without the backend and then reports it as unreachable.
 
 The dev server forwards `/api/*` to `SENTINEL_BACKEND_URL` (default `http://127.0.0.1:8081`).
+
+## Agents and tokens
+
+Register an agent and issue it a token from the backend container (or from `backend/` with
+`uv run --env-file ../.env python -m sentinel.cli ...`):
+
+```powershell
+docker compose exec backend python -m sentinel.cli register-principal data-agent
+docker compose exec backend python -m sentinel.cli issue-token data-agent --lifetime-hours 24
+docker compose exec backend python -m sentinel.cli revoke-token <token_id>
+```
+
+`issue-token` prints the token **once**, alone on the last line of standard output, so it can be
+piped into a secret store. Sentinel keeps only its SHA-256 hash and cannot show it again. If it
+is lost, issue a new one and revoke the old one. Tokens last 24 hours by default; the allowed
+range is 5 minutes to 7 days. Revocation takes effect on the next request.
+
+There is deliberately no HTTP endpoint for these commands until human login exists (B8). See
+[decisions/0002-agent-tokens.md](docs/decisions/0002-agent-tokens.md).
 
 ## Configuration
 

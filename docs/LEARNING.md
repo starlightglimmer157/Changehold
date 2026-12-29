@@ -2,6 +2,87 @@
 
 Newest batch goes at the top. Each entry covers the concepts, the decisions and what remains weak.
 
+## B2: Agent identity and tokens
+
+Decisions: [decisions/0002-agent-tokens.md](decisions/0002-agent-tokens.md).
+
+### How an agent request is authenticated
+
+1. The agent sends `Authorization: Bearer sgat_...`.
+2. `require_agent` extracts the token, and `TokenAuthenticator` checks its exact format. Junk is
+   rejected before any database work.
+3. The token is hashed with SHA-256. From here on, only the digest is used.
+4. One query finds the token by digest and joins its principal. PostgreSQL also returns its own
+   `now()`.
+5. If the token or its principal is revoked, or the token has expired, the request is rejected.
+   Every failure produces the same `401 Not authenticated`.
+6. Otherwise the route receives `AuthenticatedAgent(principal_id, principal_name, token_id)`.
+
+### Concepts
+
+**Principal.** The registered agent itself: a stable identity with a name that policy files
+refer to (B3). A principal can hold several tokens, for example one per run.
+
+**Bearer token.** A credential that works for whoever holds ("bears") it. There is no signature
+or key to prove possession, so it must be treated like a password: sent only over TLS, never
+logged, short-lived and revocable.
+
+**Entropy.** 32 random bytes from the operating system's CSPRNG (`secrets`) give 2^256
+possibilities, so guessing a valid token is not feasible. Python's `random` module is
+predictable and must never generate credentials.
+
+**Why store only a hash.** The database must be able to recognise a token, not reproduce it.
+Storing `SHA-256(token)` means a database dump, backup or SQL injection exposes nothing that
+could be used to log in. Comparison works by hashing the presented token and looking up the
+digest.
+
+**Fast hash versus password hash.** bcrypt and Argon2 are deliberately slow, because human
+passwords can be guessed and slowness limits guessing. A 256-bit random token cannot be
+guessed, so a fast hash is enough. It also lets the database use an index to find the token.
+
+**Timing and lookups.** A database index compares bytes in a way that can leak timing. Here it
+compares *digests*, which an attacker cannot choose, because producing a chosen digest would
+mean breaking SHA-256. Timing therefore reveals nothing useful. This argument depends on high
+entropy and would fail for short or guessable secrets.
+
+**Uniform failure.** "Unknown", "expired" and "revoked" all give the caller the same answer.
+Distinct answers would tell an attacker which stolen tokens were once valid. The real reason is
+logged for operators.
+
+**Expiry from one clock.** Expiry is calculated and checked with PostgreSQL's `now()`, never the
+application's clock. If both clocks were used, skew between machines could make a token expire
+early or late.
+
+**SECURITY DEFINER functions.** A function marked `SECURITY DEFINER` runs with its owner's
+privileges. It is the database's way to grant a role one specific, pre-written operation instead
+of a broad privilege. Revocation uses one, so the runtime role can revoke but cannot un-revoke.
+Such functions must pin `search_path`, or a caller could plant look-alike objects that the
+function would resolve with the owner's rights.
+
+**Idempotent revocation.** Revoking an already-revoked token succeeds, changes nothing and
+reports that. Retrying after a network error is therefore safe.
+
+**Audit without amplification.** If every bad request wrote an audit row, an attacker could fill
+the database by sending junk. Only rejections of *known* tokens are audited, and only once per
+token per minute. Unknown and malformed tokens are only logged.
+
+### What we found while testing
+
+Alembic ran each revision in its own transaction. A `downgrade base` that `0001` refused had
+already undone `0002`, leaving the schema half-downgraded. Each Alembic command now runs as one
+transaction, so a refused downgrade changes nothing.
+
+### Limitations
+
+- Issuance works only through the CLI, using the runtime role. Anyone who can run commands in
+  the backend container can issue tokens. B8 adds an authenticated admin API.
+- Administrative audit events use the `system` actor; the human operator is not yet recorded.
+- There is no command to revoke a principal (B8). Revoked principals are handled correctly once
+  revoked.
+- The rejection rate limit is per process and resets on restart.
+- Request rate limits and size limits for agents (SPEC §6.1) arrive with the agent endpoint in
+  B10.
+
 ## B1: Persistence layer
 
 Decisions and their reasons are in
