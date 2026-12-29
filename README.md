@@ -3,10 +3,11 @@
 A self-hosted change-control platform for AI agents. The goal: review the change, control the
 execution, verify the outcome. See [docs/SPEC.md](docs/SPEC.md) for the full specification.
 
-> **Status: B2 (agent identity).** Agents can be registered and issued revocable, expiring
-> bearer tokens from the command line, and the backend can authenticate them. Nothing uses that
-> authentication yet: there is no policy, approval, connector or MCP endpoint, and no human
-> login. Sentinel Gate currently protects nothing. Do not expose it to a network.
+> **Status: B3 (policy engine).** Agents can be registered and issued revocable, expiring
+> bearer tokens from the command line. The backend can authenticate them and evaluate a
+> default-deny YAML policy. Nothing calls either yet: there is no approval, connector or MCP
+> endpoint, and no human login. Sentinel Gate currently protects nothing. Do not expose it to a
+> network.
 
 ## Prerequisites
 
@@ -72,7 +73,8 @@ PostgreSQL applies `POSTGRES_PASSWORD` only when it first creates the volume. Ch
 ### Upgrading an existing B0 setup
 
 Add `SENTINEL_DB_MIGRATOR_PASSWORD`, `SENTINEL_DB_APP_PASSWORD`, `SENTINEL_DB_HOST`,
-`SENTINEL_DB_PORT` and `SENTINEL_DB_NAME` to your `.env` (see `.env.example`). Then run the three
+`SENTINEL_DB_PORT`, `SENTINEL_DB_NAME` and, from B3, `SENTINEL_POLICY_FILE` to your `.env` (see
+`.env.example`). Then run the three
 setup commands above and `docker compose up -d --build --wait`. Your volume and its
 `POSTGRES_USER` stay as they are.
 
@@ -129,6 +131,22 @@ range is 5 minutes to 7 days. Revocation takes effect on the next request.
 
 There is deliberately no HTTP endpoint for these commands until human login exists (B8). See
 [decisions/0002-agent-tokens.md](docs/decisions/0002-agent-tokens.md).
+
+## Policy
+
+The backend needs a policy file and refuses to start without a valid one. By default it uses
+[examples/policies/sample.yaml](examples/policies/sample.yaml), whose comments explain the format.
+
+To use your own, set `SENTINEL_POLICY_HOST_FILE` (for Compose) and `SENTINEL_POLICY_FILE` (for
+host runs) in `.env`. Check a file before applying it, then restart:
+
+```powershell
+docker compose exec backend python -m sentinel.cli check-policy /etc/sentinel/policy.yaml
+docker compose restart backend          # the policy is read only at startup
+```
+
+Rules name agents and tools exactly. Anything not matched is denied, and deny beats approve,
+which beats allow. Rationale: [decisions/0003-policy-engine.md](docs/decisions/0003-policy-engine.md).
 
 ## Configuration
 

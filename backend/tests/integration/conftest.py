@@ -31,6 +31,8 @@ from sentinel.db.database import Database
 # Keep in sync with docker-compose.yml.
 POSTGRES_IMAGE = "postgres:18.7-alpine"
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+# Read-only use: tests that start the backend need some valid policy.
+SAMPLE_POLICY = BACKEND_DIR.parent / "examples" / "policies" / "sample.yaml"
 
 
 @dataclass(frozen=True)

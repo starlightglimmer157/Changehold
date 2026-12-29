@@ -14,7 +14,7 @@ from sentinel.db import repositories
 from sentinel.db.config import APP_ROLE, Credentials
 from sentinel.db.database import Database, UnsafeDatabaseRoleError
 from sentinel.main import create_app
-from tests.integration.conftest import Server
+from tests.integration.conftest import SAMPLE_POLICY, Server
 
 pytestmark = pytest.mark.integration
 
@@ -122,6 +122,7 @@ def _point_app_at(monkeypatch: pytest.MonkeyPatch, server: Server, database: str
     monkeypatch.setenv("SENTINEL_DB_NAME", database)
     monkeypatch.setenv("SENTINEL_DB_SSLMODE", "disable")
     monkeypatch.setenv("SENTINEL_DB_APP_PASSWORD", server.app.password.get_secret_value())
+    monkeypatch.setenv("SENTINEL_POLICY_FILE", str(SAMPLE_POLICY))
 
 
 def test_app_startup_opens_and_shutdown_closes_the_pool(
@@ -156,6 +157,8 @@ def test_app_startup_does_not_run_migrations(
     assert row == (0,)
 
 
-def test_app_startup_fails_without_database_settings() -> None:
+def test_app_startup_fails_without_database_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A valid policy, so the failure comes from the missing database settings.
+    monkeypatch.setenv("SENTINEL_POLICY_FILE", str(SAMPLE_POLICY))
     with pytest.raises(ValueError, match="validation error"), TestClient(create_app()):
         pass

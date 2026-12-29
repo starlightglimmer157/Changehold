@@ -1,17 +1,21 @@
-"""Operator commands for agent identity. The only way to issue tokens until B8.
+"""Operator commands. The only way to issue tokens until B8.
 
     python -m sentinel.cli register-principal data-agent
     python -m sentinel.cli issue-token data-agent [--lifetime-hours 24]
     python -m sentinel.cli revoke-token <token-id>
+    python -m sentinel.cli check-policy <policy.yaml>
 
-Connects with the runtime role's credentials (SENTINEL_DB_*), like the backend. Anyone able to
-run this has the backend's own access, so no HTTP endpoint is exposed for these operations.
+The identity commands connect with the runtime role's credentials (SENTINEL_DB_*), like the
+backend. Anyone able to run them has the backend's own access, so no HTTP endpoint is exposed
+for these operations.
 """
 
 import argparse
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from datetime import timedelta
+from pathlib import Path
 from uuid import UUID
 
 import psycopg
@@ -22,6 +26,8 @@ from sentinel.db.config import DatabaseSettings, runtime_credentials
 from sentinel.db.database import Database, UnsafeDatabaseRoleError
 from sentinel.identity import service
 from sentinel.identity.schemas import IssueToken, RegisterPrincipal
+from sentinel.policy.errors import PolicyError
+from sentinel.policy.loader import load_policy_file
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -39,7 +45,30 @@ def _parser() -> argparse.ArgumentParser:
 
     revoke = commands.add_parser("revoke-token", help="revoke a token immediately")
     revoke.add_argument("token_id", type=UUID)
+
+    check = commands.add_parser(
+        "check-policy", help="validate a policy file without starting anything"
+    )
+    check.add_argument("file", type=Path)
     return parser
+
+
+def _check_policy(path: Path) -> int:
+    """Needs no database: run it before restarting the backend with a new policy."""
+    try:
+        policy = load_policy_file(path)
+    except PolicyError as error:
+        print(f"invalid: {error}", file=sys.stderr)
+        return 1
+    decisions = Counter(rule.decision for rule in policy.document.rules)
+    print(f"valid:    {policy.source}")
+    print(f"revision: {policy.revision}")
+    print(f"sha256:   {policy.digest}")
+    print(
+        f"rules:    {len(policy.document.rules)} "
+        f"(allow {decisions['allow']}, approve {decisions['approve']}, deny {decisions['deny']})"
+    )
+    return 0
 
 
 def _resolve_principal(database: Database, value: str) -> UUID:
@@ -77,6 +106,8 @@ def _run(database: Database, args: argparse.Namespace) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "check-policy":
+        return _check_policy(args.file)
     try:
         database = Database(DatabaseSettings(), runtime_credentials())
     except ValidationError as error:
