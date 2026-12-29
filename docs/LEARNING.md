@@ -2,6 +2,69 @@
 
 Newest batch goes at the top. Each entry covers the concepts, the decisions and what remains weak.
 
+## B3: Policy engine
+
+Decisions: [decisions/0003-policy-engine.md](decisions/0003-policy-engine.md). Example:
+[examples/policies/sample.yaml](../examples/policies/sample.yaml).
+
+### How a decision is made
+
+1. At startup, the backend reads `SENTINEL_POLICY_FILE`, parses it safely and validates it into
+   an immutable `Policy`. If anything is wrong, it does not start.
+2. A future request is authenticated by B2, producing `AuthenticatedAgent`.
+3. `evaluate(policy, agent, "postgres.update_customer")` finds every rule naming that agent (or
+   `"*"`) and that tool (or `"*"`).
+4. No match: deny. Otherwise deny beats approve, which beats allow.
+5. The `PolicyDecision` names the rule, the policy revision and the file's SHA-256, so the
+   decision can be traced and reproduced later.
+
+### Concepts
+
+**Default deny.** Anything not explicitly permitted is refused. A forgotten rule therefore
+fails safe, blocking an action instead of allowing it. The opposite (default allow) turns every
+omission into a hole.
+
+**Deny overrides.** If one rule allows and another denies, deny wins. A broad prohibition such
+as "nobody deletes files" stays true however many allow rules are added later.
+
+**Approve is not allow.** `approve` means "a human must look at the exact plan first" (B5).
+Treating it as `allow` would silently remove the human from the loop.
+
+**Pure functions.** `evaluate` uses only its arguments and touches nothing outside itself. It
+cannot be affected by a slow database, a changed file or the time of day, and it is trivial to
+test thoroughly. The tests compare it against thousands of randomly generated policies.
+
+**Safe YAML.** Full YAML can build arbitrary Python objects (`!!python/object/apply:os.system`).
+`yaml.safe_load` cannot. The loader also rejects aliases, which allow exponential expansion and
+hide what a rule says, and duplicate keys, which PyYAML would otherwise resolve silently in
+favour of the last one.
+
+**Strict validation.** YAML guesses types: `yes` is a boolean, `1.0` a float, `2026-12-30` a
+date. Pydantic's strict mode refuses to convert these into the expected type. A policy must say
+exactly what it means.
+
+**Content digests.** A revision label is chosen by a person and can be left unchanged by
+mistake. The SHA-256 of the file's bytes cannot. Recording both answers "which policy made this
+decision?" reliably.
+
+**Fail closed at startup.** If the policy cannot be loaded, the backend does not run at all. A
+running service with no valid policy would have to guess, and guessing is how access control
+fails.
+
+### What we found while testing
+
+- Pydantic's `frozen=True` stopped fields from being reassigned but not lists from being
+  changed in place: `rules[0].agents.append("other")` worked. Lists are now stored as tuples.
+- On Windows, opening a directory raises "permission denied", which hid the real problem. The
+  loader now reports "not a regular file".
+
+### Limitations
+
+- No argument, resource or effect-class conditions yet (B4).
+- Rules naming tools that do not exist are rejected only once connectors provide a tool
+  catalogue (B4).
+- Policy changes need a restart.
+
 ## B2: Agent identity and tokens
 
 Decisions: [decisions/0002-agent-tokens.md](decisions/0002-agent-tokens.md).

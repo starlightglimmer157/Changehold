@@ -19,7 +19,7 @@ Human browser ──> React UI ──> admin API ┘        │
 | `config`, `health`, `main` | Settings, liveness, app assembly | **B0 (built)** |
 | `db` | State storage: roles, schema, migrations, data access | **B1 (built)** |
 | `identity`, `cli` | Agent identity: tokens, authentication, revocation | **B2 (built)**; humans in B8 |
-| `policy` | Default-deny evaluation | B3 |
+| `policy` | Default-deny evaluation | **B3 (built)** |
 | `connectors` | Resolve, plan, apply | B4, B6, B7 |
 | `actions` | State machine, approval binding, claims | B5 |
 | `admin` | Human-facing API | B8 |
@@ -127,6 +127,34 @@ B10 will apply the dependency to the MCP endpoint; no route uses it yet.
 `SECURITY DEFINER` function owned by the migrator. It can only set `revoked_at = now()` on an
 unrevoked token. The runtime role may execute it but still has no `UPDATE` privilege anywhere,
 so it cannot un-revoke, backdate or alter any other column.
+
+## Policy (`sentinel.policy`)
+
+| Module | Responsibility |
+|---|---|
+| `models.py` | Policy schema (format v1), `Policy` (document + SHA-256 digest), `PolicyDecision` |
+| `loader.py` | Reads `SENTINEL_POLICY_FILE` with a hardened `SafeLoader` and validates it |
+| `evaluator.py` | `evaluate(policy, agent, tool)`: pure, deterministic, default deny |
+| `errors.py` | `PolicyFileError`, `PolicySyntaxError`, `PolicyValidationError` |
+
+```text
+startup:  SENTINEL_POLICY_FILE → size/UTF-8 check → SafeLoader (no tags, aliases,
+          duplicate keys) → strict Pydantic → immutable Policy (revision + digest)
+          invalid or missing → backend does not start
+
+request:  bearer token → AuthenticatedAgent (B2) ─┐
+          tool name (from the request) ───────────┴→ evaluate() → PolicyDecision
+```
+
+- **Identity:** the evaluator takes only B2's `AuthenticatedAgent`, never a name from a request.
+- **Precedence:** deny > approve > allow. No matching rule means deny. File order is irrelevant.
+- **Wildcards:** `"*"` (every agent or every tool) is accepted only in deny rules, so it can
+  never grant access.
+- **Lifecycle:** `app.state.policy` is loaded once and never changes. Editing the file has no
+  effect until a restart.
+
+No route evaluates policy yet. The agent endpoint (B10) and the action engine (B5) will. Details:
+[decisions/0003-policy-engine.md](decisions/0003-policy-engine.md).
 
 ## Ports
 
