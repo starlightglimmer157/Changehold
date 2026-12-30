@@ -122,6 +122,8 @@ def _point_app_at(monkeypatch: pytest.MonkeyPatch, server: Server, database: str
     monkeypatch.setenv("SENTINEL_DB_NAME", database)
     monkeypatch.setenv("SENTINEL_DB_SSLMODE", "disable")
     monkeypatch.setenv("SENTINEL_DB_APP_PASSWORD", server.app.password.get_secret_value())
+    # The sample policy names the fake connector's tools, offered only in development.
+    monkeypatch.setenv("SENTINEL_ENVIRONMENT", "development")
     monkeypatch.setenv("SENTINEL_POLICY_FILE", str(SAMPLE_POLICY))
 
 
@@ -159,6 +161,7 @@ def test_app_startup_does_not_run_migrations(
 
 def test_app_startup_fails_without_database_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     # A valid policy, so the failure comes from the missing database settings.
+    monkeypatch.setenv("SENTINEL_ENVIRONMENT", "development")
     monkeypatch.setenv("SENTINEL_POLICY_FILE", str(SAMPLE_POLICY))
     with pytest.raises(ValueError, match="validation error"), TestClient(create_app()):
         pass
