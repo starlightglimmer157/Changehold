@@ -20,7 +20,7 @@ Human browser ──> React UI ──> admin API ┘        │
 | `db` | State storage: roles, schema, migrations, data access | **B1 (built)** |
 | `identity`, `cli` | Agent identity: tokens, authentication, revocation | **B2 (built)**; humans in B8 |
 | `policy` | Default-deny evaluation | **B3 (built)** |
-| `connectors` | Resolve, plan, apply | B4, B6, B7 |
+| `connectors`, `plans` | Contract, catalogue, fake connector; canonical, hashed plans | **B4 (built)**; real connectors B6, B7 |
 | `actions` | State machine, approval binding, claims | B5 |
 | `admin` | Human-facing API | B8 |
 | `gateway` | MCP Streamable HTTP | B10 |
@@ -155,6 +155,33 @@ request:  bearer token → AuthenticatedAgent (B2) ─┐
 
 No route evaluates policy yet. The agent endpoint (B10) and the action engine (B5) will. Details:
 [decisions/0003-policy-engine.md](decisions/0003-policy-engine.md).
+
+## Connectors and plans (`sentinel.connectors`, `sentinel.plans`)
+
+| Module | Responsibility |
+|---|---|
+| `connectors/base.py` | `Connector` (describe, resolve, plan; `apply` raises), `ToolDefinition`, `ToolArguments` |
+| `connectors/catalogue.py` | `ToolCatalogue`: fixed set of tools, argument validation |
+| `connectors/registry.py` | `build_catalogue(environment)`: the only place connectors are chosen |
+| `connectors/fake.py` | In-memory development connector, `best_effort`, never mutates |
+| `plans/models.py` | Resources, effects, preconditions, `PlanBody`, `Plan`, seal, verify, load |
+| `plans/canonical.py` | Frozen JSON subset and RFC 8785 serialization |
+| `plans/planner.py` | `plan_tool_call`: authenticated call → validated, policy-checked, sealed plan |
+
+```text
+AuthenticatedAgent (B2) ─┐
+tool, arguments ─────────┼→ catalogue.tool → validate_arguments → evaluate (B3)
+                         │      deny → PolicyDeniedError, nothing else runs
+                         └→ connector.resolve → connector.plan        (read-only)
+                              → PlanBody → RFC 8785 bytes → SHA-256 → Plan (hash re-verified)
+```
+
+Dependencies point one way: `plans` uses `identity` and `policy` models, `connectors` uses
+`plans` models, and `policy` knows only a list of tool names. At startup the backend builds the
+catalogue, then loads the policy against it. A rule naming an unknown tool stops startup.
+
+`PlanBody.canonical_bytes()` is the value B5 will store in `actions.plan_canonical`, whose B1
+generated column `plan_hash = sha256(plan_canonical)` equals `Plan.plan_hash`.
 
 ## Ports
 

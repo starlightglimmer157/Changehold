@@ -133,10 +133,13 @@ def load_policy_file(path: Path, *, known_tools: Collection[str] | None = None) 
     return parse_policy(data, source=source, known_tools=known_tools)
 
 
-def load_active_policy() -> Policy:
-    """The policy named by ``SENTINEL_POLICY_FILE``. Raises if unset, missing or invalid."""
+def load_active_policy(*, known_tools: Collection[str] | None = None) -> Policy:
+    """The policy named by ``SENTINEL_POLICY_FILE``. Raises if unset, missing or invalid.
+
+    The backend passes its tool catalogue, so rules naming tools it does not offer are rejected.
+    """
     try:
         settings = PolicySettings()
     except ValidationError:
         raise PolicyFileError("SENTINEL_POLICY_FILE is not set") from None
-    return load_policy_file(settings.file)
+    return load_policy_file(settings.file, known_tools=known_tools)
