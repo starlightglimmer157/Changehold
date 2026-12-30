@@ -1,4 +1,4 @@
-# Sample Sentinel Gate policy (format version 1). Illustrative agents only.
+# Sample Sentinel Gate policy (format version 1). Illustrative agents and tools only.
 # Reference: docs/decisions/0003-policy-engine.md
 #
 # Validate a change before restarting the backend:
@@ -11,36 +11,38 @@
 #   - "allow" runs the tool; "approve" waits for a human; "deny" refuses.
 #   - Names match exactly and case-sensitively. "*" (quoted) means "every agent" or
 #     "every tool", is the only entry in its list, and is accepted only in deny rules.
-#
-# Tools are "<connector>.<operation>", and the backend refuses to start if a rule names a
-# tool its connectors do not offer. Until the PostgreSQL (B6) and filesystem (B7)
-# connectors exist, the only tools are the development-only fake connector's:
-#   fake.read_record, fake.set_status, fake.delete_record
-# In production the fake connector is not offered, so this file will not load there.
+#   - Tool names are "<connector>.<operation>". Connectors arrive in later batches, so
+#     none of these tools exist yet.
 
-version: 1                  # policy format; only 1 is supported
-revision: sample-2026-12-31 # your label for this edition; reported with every decision
+version: 1                 # policy format; only 1 is supported
+revision: sample-2026-12-30 # your label for this edition; reported with every decision
 
 rules:
   - id: data-agent-reads
-    description: The data agent may read records.
+    description: The data agent may read customer records.
     agents: [data-agent]
-    tools: [fake.read_record]
+    tools: [postgres.read_customer]
     decision: allow
 
-  - id: data-agent-status
-    description: Status changes need a human to approve the exact plan.
+  - id: data-agent-writes
+    description: Changes to customer records need a human to approve the exact plan.
     agents: [data-agent]
-    tools: [fake.set_status]
+    tools: [postgres.update_customer, postgres.delete_customer]
     decision: approve
 
-  - id: ops-agent-reads
+  - id: ops-agent-files
+    description: The ops agent may read report files and propose report changes.
     agents: [ops-agent]
-    tools: [fake.read_record]
+    tools: [filesystem.read]
     decision: allow
 
-  - id: no-deletes
-    description: No agent may delete records, whatever other rules say.
+  - id: ops-agent-file-writes
+    agents: [ops-agent]
+    tools: [filesystem.write]
+    decision: approve
+
+  - id: no-file-deletes
+    description: No agent may delete files, whatever other rules say.
     agents: ["*"]
-    tools: [fake.delete_record]
+    tools: [filesystem.delete]
     decision: deny

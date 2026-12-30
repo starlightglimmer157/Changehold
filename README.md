@@ -3,12 +3,11 @@
 A self-hosted change-control platform for AI agents. The goal: review the change, control the
 execution, verify the outcome. See [docs/SPEC.md](docs/SPEC.md) for the full specification.
 
-> **Status: B4 (connectors and plans).** Agents can be registered and issued revocable,
-> expiring bearer tokens from the command line. The backend can authenticate them, evaluate a
-> default-deny YAML policy, and turn a permitted tool call into a hashed plan describing the
-> exact change. Only a development-only fake connector exists, and nothing is ever executed:
-> there is no approval workflow, real connector or MCP endpoint, and no human login. Sentinel
-> Gate currently protects nothing. Do not expose it to a network.
+> **Status: B3 (policy engine).** Agents can be registered and issued revocable, expiring
+> bearer tokens from the command line. The backend can authenticate them and evaluate a
+> default-deny YAML policy. Nothing calls either yet: there is no approval, connector or MCP
+> endpoint, and no human login. Sentinel Gate currently protects nothing. Do not expose it to a
+> network.
 
 ## Prerequisites
 
@@ -148,12 +147,6 @@ docker compose restart backend          # the policy is read only at startup
 
 Rules name agents and tools exactly. Anything not matched is denied, and deny beats approve,
 which beats allow. Rationale: [decisions/0003-policy-engine.md](docs/decisions/0003-policy-engine.md).
-
-Rules may name only tools the backend's connectors offer, or the backend refuses to start. In
-`development` that is the fake connector's `fake.read_record`, `fake.set_status` and
-`fake.delete_record`. In `production` no connector exists yet, so only a policy with no tool
-names (for example `rules: []`) loads. Connectors and plans are described in
-[decisions/0004-connectors-and-plans.md](docs/decisions/0004-connectors-and-plans.md).
 
 ## Configuration
 
