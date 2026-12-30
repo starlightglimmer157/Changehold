@@ -2,6 +2,68 @@
 
 Newest batch goes at the top. Each entry covers the concepts, the decisions and what remains weak.
 
+## B4: Connectors and plans
+
+Decisions: [decisions/0004-connectors-and-plans.md](decisions/0004-connectors-and-plans.md).
+
+### How a tool call becomes a plan
+
+1. B2 authentication produces the `AuthenticatedAgent`.
+2. The catalogue finds the tool, for example `fake.set_status`. Unknown names stop here.
+3. The tool's strict schema validates the arguments.
+4. B3 evaluates the policy. Deny stops here, and the connector is never consulted.
+5. The connector **resolves** what the call refers to (`fake.record` `rec-0001`, on system
+   `fake:demo`), then **plans** the change: status `open` → `closed`, provided the version is
+   still 3 and the status is still `open`.
+6. Everything is put into a `PlanBody`, serialized with RFC 8785 and hashed with SHA-256.
+   Constructing the `Plan` recomputes the hash.
+
+Nothing is executed. `apply()` raises in B4.
+
+### Concepts
+
+**Resolve, plan, apply.** Separating "what does this refer to?", "what would change?" and
+"do it" lets a human review the middle step with nothing yet changed. Only the last step has
+side effects, and it comes after approval (B5).
+
+**Effect-bound plans.** Approving "`fake.set_status` with these arguments" is not the same as
+approving "record rec-0001's status goes from open to closed". The second names the resolved
+resource and the observed state. If the record changed in the meantime, the preconditions no
+longer match, and an honest connector refuses to apply.
+
+**Canonicalization.** The same JSON can be written in many byte sequences: key order, spacing,
+`1e2` versus `100`, `é` versus `\u00e9`. A hash covers bytes, so two parties must agree on one
+form. RFC 8785 (JCS) defines it: sorted keys by UTF-16 code units, no whitespace, one number
+format, minimal escaping and UTF-8. `json.dumps(sort_keys=True)` is close but sorts and escapes
+differently.
+
+**Why no floats.** Floating-point values have several textual forms and rounding pitfalls.
+Plans use integers (within the range every JSON reader handles exactly) and strings for
+anything decimal.
+
+**Hash, not signature.** SHA-256 detects any change to the bytes, but anyone can compute it. It
+links an approval to one exact plan. It does not prove who wrote the plan and does not hide it.
+
+**Preconditions are promises to check.** Recording "version was 3" changes nothing by itself.
+Safety comes when the connector re-checks it, ideally in the same atomic operation as the
+write. Databases can do that (`UPDATE ... WHERE version = 3`); plain filesystems generally
+cannot. That is why each tool declares a guarantee level.
+
+**Deep immutability.** A frozen object whose fields are lists or dicts is not frozen: the
+containers can still change. Plans use tuples and a read-only mapping all the way down.
+
+### What we found while testing
+
+- Lone surrogates in object *keys* reached the RFC 8785 library and raised a raw
+  `UnicodeEncodeError`. Keys are now validated like values.
+- The connector's invalid-plan error reported only `(plan)`. It now includes the validation
+  messages (never the values), so a connector author can see what was wrong.
+
+### Limitations
+
+- Only the fake connector exists, and only in development.
+- Plans are not stored yet (B5).
+
 ## B3: Policy engine
 
 Decisions: [decisions/0003-policy-engine.md](decisions/0003-policy-engine.md). Example:
