@@ -24,12 +24,19 @@ class PlanTooLargeError(PlanError):
 
 
 class NotPlannableError(PlanError):
-    """Read tools run directly (SPEC §10.2); only writes are planned."""
+    """Read tools run directly (SPEC §10.2); only writes are planned.
+
+    Not a permission: a caller runs a read only after ``evaluate`` itself returns ``allow``.
+    """
 
 
 class PolicyDeniedError(PlanError):
-    """Policy denied the request, so no plan exists. ``decision`` is safe to record."""
+    """Policy refused the request, so no plan exists. ``decision`` is safe to record."""
 
     def __init__(self, decision: PolicyDecision) -> None:
         super().__init__(decision.explanation)
         self.decision = decision
+
+
+class ApprovalUnsupportedError(PolicyDeniedError):
+    """Policy asks for approval of a read, which has no approval flow. Refused like a denial."""

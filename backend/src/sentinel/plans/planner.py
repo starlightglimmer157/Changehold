@@ -2,9 +2,10 @@
 
 1. The agent comes from B2 authentication, never from the request.
 2. Look up the tool in the catalogue.
-3. Validate the arguments against the tool's schema.
+3. Validate the arguments against the tool's schema and freeze them.
 4. Evaluate B3 policy. On ``deny``, stop: no plan exists.
-5. Reads are not planned (SPEC §10.2).
+5. Reads are not planned (SPEC §10.2). No error from this function ever permits running one:
+   only an ``allow`` from ``evaluate`` does.
 6. The connector resolves the target and describes the change. Neither changes anything.
 7. Seal: canonical bytes, SHA-256, then verification.
 
@@ -21,8 +22,12 @@ from pydantic import ValidationError
 
 from sentinel.connectors.catalogue import ToolCatalogue
 from sentinel.identity.schemas import AuthenticatedAgent
-from sentinel.plans.canonical import FrozenJsonObject
-from sentinel.plans.errors import InvalidPlanError, NotPlannableError, PolicyDeniedError
+from sentinel.plans.errors import (
+    ApprovalUnsupportedError,
+    InvalidPlanError,
+    NotPlannableError,
+    PolicyDeniedError,
+)
 from sentinel.plans.models import PLAN_FORMAT, Plan, PlanBody, seal_plan, verify_plan
 from sentinel.policy.evaluator import evaluate
 from sentinel.policy.models import Policy
@@ -45,12 +50,18 @@ def plan_tool_call(
 
     connector, definition = catalogue.tool(tool)
     validated = catalogue.validate_arguments(definition, arguments)
+    # Snapshot before any connector code runs: this, not the model, goes into the plan.
+    frozen_arguments = catalogue.freeze_arguments(definition, validated)
 
     decision = evaluate(policy, agent, definition.name)
     if decision.decision == "deny":
         raise PolicyDeniedError(decision)
     if definition.effect_class == "read":
-        raise NotPlannableError("read tools are executed directly, not planned")
+        # Policy loading rejects approve on reads. This holds even for a policy loaded without
+        # that information, and as a PolicyDeniedError it cannot be mistaken for permission.
+        if decision.decision != "allow":
+            raise ApprovalUnsupportedError(decision)
+        raise NotPlannableError("read tools are not planned; this error grants no permission")
 
     resolution = connector.resolve(definition, validated)
     change = connector.plan(definition, validated, resolution)
@@ -65,7 +76,7 @@ def plan_tool_call(
             guarantee=definition.guarantee,
             schema_version=definition.schema_version,
             schema_fingerprint=definition.fingerprint(),
-            arguments=FrozenJsonObject(validated.model_dump(mode="json")),
+            arguments=frozen_arguments,
             target=resolution.target,
             resources=resolution.resources,
             effects=change.effects,

@@ -75,10 +75,15 @@ def _format_validation_error(error: ValidationError) -> str:
 
 
 def parse_policy(
-    data: bytes, *, source: str = "<memory>", known_tools: Collection[str] | None = None
+    data: bytes,
+    *,
+    source: str = "<memory>",
+    known_tools: Collection[str] | None = None,
+    read_only_tools: Collection[str] = (),
 ) -> Policy:
-    """Validate policy bytes. ``known_tools``, once connectors exist (B4), rejects rules that
-    name tools no connector provides."""
+    """Validate policy bytes. ``known_tools`` rejects rules that name tools no connector
+    provides. ``read_only_tools`` rejects ``approve`` rules for reads, which run directly
+    (SPEC §10.2) and have no approval flow."""
     if len(data) > MAX_POLICY_BYTES:
         raise PolicyFileError(f"{source}: larger than {MAX_POLICY_BYTES} bytes")
     try:
@@ -109,10 +114,24 @@ def parse_policy(
         if unknown:
             raise PolicyValidationError(f"{source}: unknown tools: {', '.join(unknown)}")
 
+    for rule in document.rules:
+        # Approve rules cannot use "*", so every tool they cover is listed by name.
+        reads = sorted(set(rule.tools) & set(read_only_tools))
+        if rule.decision == "approve" and reads:
+            raise PolicyValidationError(
+                f"{source}: rule {rule.id!r} requires approval for read-only tools: "
+                f"{', '.join(reads)}. Reads cannot be approved; use allow or deny."
+            )
+
     return Policy(document=document, digest=hashlib.sha256(data).hexdigest(), source=source)
 
 
-def load_policy_file(path: Path, *, known_tools: Collection[str] | None = None) -> Policy:
+def load_policy_file(
+    path: Path,
+    *,
+    known_tools: Collection[str] | None = None,
+    read_only_tools: Collection[str] = (),
+) -> Policy:
     source = str(path)
     # Windows reports opening a directory as "permission denied"; name the real problem.
     if path.is_dir():
@@ -130,10 +149,14 @@ def load_policy_file(path: Path, *, known_tools: Collection[str] | None = None) 
         raise PolicyFileError(f"{source}: permission denied") from None
     except OSError as error:
         raise PolicyFileError(f"{source}: cannot be read ({error.strerror})") from None
-    return parse_policy(data, source=source, known_tools=known_tools)
+    return parse_policy(
+        data, source=source, known_tools=known_tools, read_only_tools=read_only_tools
+    )
 
 
-def load_active_policy(*, known_tools: Collection[str] | None = None) -> Policy:
+def load_active_policy(
+    *, known_tools: Collection[str] | None = None, read_only_tools: Collection[str] = ()
+) -> Policy:
     """The policy named by ``SENTINEL_POLICY_FILE``. Raises if unset, missing or invalid.
 
     The backend passes its tool catalogue, so rules naming tools it does not offer are rejected.
@@ -142,4 +165,4 @@ def load_active_policy(*, known_tools: Collection[str] | None = None) -> Policy:
         settings = PolicySettings()
     except ValidationError:
         raise PolicyFileError("SENTINEL_POLICY_FILE is not set") from None
-    return load_policy_file(settings.file, known_tools=known_tools)
+    return load_policy_file(settings.file, known_tools=known_tools, read_only_tools=read_only_tools)

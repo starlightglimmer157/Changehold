@@ -25,7 +25,10 @@ def _lifespan(settings: Settings) -> Callable[[FastAPI], AbstractAsyncContextMan
         # the catalogue lacks, the backend does not start (fail closed, SPEC §7.1, §15).
         catalogue = build_catalogue(settings.environment)
         app.state.catalogue = catalogue
-        app.state.policy = load_active_policy(known_tools=catalogue.tool_names())
+        app.state.policy = load_active_policy(
+            known_tools=catalogue.tool_names(),
+            read_only_tools=catalogue.read_only_tool_names(),
+        )
         database = Database(DatabaseSettings(), runtime_credentials())
         await run_in_threadpool(database.open)
         app.state.database = database
