@@ -146,6 +146,10 @@ docker compose exec backend python -m sentinel.cli check-policy /etc/sentinel/po
 docker compose restart backend          # the policy is read only at startup
 ```
 
+`check-policy` applies the same checks as startup, against one environment's tools. The backend
+container already sets `SENTINEL_ENVIRONMENT`. Elsewhere, add `--environment development`, or it
+checks against `production`. A policy also cannot require `approve` for a read-only tool.
+
 Rules name agents and tools exactly. Anything not matched is denied, and deny beats approve,
 which beats allow. Rationale: [decisions/0003-policy-engine.md](docs/decisions/0003-policy-engine.md).
 

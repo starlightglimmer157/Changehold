@@ -2,6 +2,31 @@
 
 Newest batch goes at the top. Each entry covers the concepts, the decisions and what remains weak.
 
+## B4.1: Hardening connectors and plans
+
+Decisions: [decisions/0005-connector-hardening.md](decisions/0005-connector-hardening.md).
+
+A review of B4 found rules that were stated but not enforced.
+
+**Configuration does not inherit.** `strict=True` on an outer Pydantic model says nothing about
+a model nested inside it. A rule that must hold everywhere has to be checked everywhere, which
+here means walking the whole compiled schema once, at registration.
+
+**Allowlists fail closed.** The walk lists what is accepted, not what is banned. Something
+nobody thought of is refused.
+
+**An error is not an answer.** "Cannot plan this read" must never read as "so just run it".
+Permission comes only from a positive `allow`.
+
+**Check, then freeze, then hand out.** A frozen model can still hold a mutable list. Taking an
+immutable snapshot before calling connector code means the hash covers what was validated.
+
+**Error messages are output.** A rejected key name is attacker-controlled text. Repeating it can
+forge log lines or leak a secret pasted in the wrong place.
+
+**Golden vectors.** A test that compares the code with itself passes after any format change.
+Hand-written expected bytes are what catch a change that would strand stored data.
+
 ## B4: Connectors and plans
 
 Decisions: [decisions/0004-connectors-and-plans.md](decisions/0004-connectors-and-plans.md).

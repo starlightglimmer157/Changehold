@@ -183,6 +183,20 @@ catalogue, then loads the policy against it. A rule naming an unknown tool stops
 `PlanBody.canonical_bytes()` is the value B5 will store in `actions.plan_canonical`, whose B1
 generated column `plan_hash = sha256(plan_canonical)` equals `Plan.plan_hash`.
 
+### Hardening (B4.1)
+
+- `connectors/argument_schema.py` refuses, at registration, any argument model that is not strict
+  and closed at every depth.
+- Arguments are frozen before `resolve` or `plan` run, so a connector cannot change what is
+  hashed.
+- A policy cannot require approval for a read tool, and no planner error permits running one.
+- `resolve` and `plan` must have no side effects, and a behaviour change needs a
+  `schema_version` bump. Both are review rules that code does not enforce.
+- Sensitive argument storage is unsolved and must be designed before B6.
+
+See [decisions/0005-connector-hardening.md](decisions/0005-connector-hardening.md), which also
+lists what B5 must check.
+
 ## Ports
 
 SPEC §4.4 suggests `8080` for the agent MCP listener and `8081` for the admin API. B0 has one
