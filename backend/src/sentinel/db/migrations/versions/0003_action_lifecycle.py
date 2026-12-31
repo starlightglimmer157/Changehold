@@ -21,6 +21,10 @@ depends_on: str | None = None
 # Every function pins search_path. Errors for invalid input are raised with SQLSTATE 22023 and
 # a stable code word as the message; expected business outcomes are returned, not raised.
 # Every callable function is SECURITY DEFINER, owned by the migrator.
+# Deadlines (plan, approval, token, lease) are compared with clock_timestamp(), the real time,
+# never now(): now() is the start of the transaction, which is stale after a wait for a row lock.
+# now() remains for column defaults and recorded timestamps (state_changed_at, revoked_at), and in
+# create_action and cancel_action, which are not on the claim path.
 UPGRADE = [
     # Actions and approvals created before B5 have no lifecycle metadata to adopt.
     """
@@ -302,7 +306,7 @@ UPGRADE = [
         IF a.state <> 'pending' THEN
             RETURN 'not_pending';
         END IF;
-        IF a.expires_at <= now() THEN
+        IF a.expires_at <= clock_timestamp() THEN
             UPDATE sentinel.actions SET state = 'expired', state_reason = 'plan_expired'
                 WHERE id = a.id;
             PERFORM sentinel.record_action_event(
@@ -318,7 +322,7 @@ UPGRADE = [
         VALUES (
             a.id, a.plan_hash, p_decision, p_operator::text, p_operator,
             CASE WHEN p_decision = 'approved'
-                THEN least(now() + make_interval(secs => p_valid_seconds), a.expires_at)
+                THEN least(clock_timestamp() + make_interval(secs => p_valid_seconds), a.expires_at)
             END
         );
         UPDATE sentinel.actions
@@ -425,6 +429,7 @@ UPGRADE = [
         v_reason text;
         v_state text;
         v_claim uuid;
+        v_claimed timestamptz;
         v_lease timestamptz;
     BEGIN
         IF p_action IS NULL OR p_lease_seconds IS NULL
@@ -442,7 +447,7 @@ UPGRADE = [
             RETURN;
         END IF;
 
-        IF a.expires_at <= now() THEN
+        IF a.expires_at <= clock_timestamp() THEN
             v_state := 'expired';
             v_reason := 'plan_expired';
         ELSIF a.state = 'approved' THEN
@@ -451,7 +456,7 @@ UPGRADE = [
             IF NOT FOUND THEN
                 v_state := 'stale';
                 v_reason := 'approval_missing';
-            ELSIF ap.expires_at <= now() THEN
+            ELSIF ap.expires_at <= clock_timestamp() THEN
                 v_state := 'expired';
                 v_reason := 'approval_expired';
             ELSE
@@ -467,7 +472,8 @@ UPGRADE = [
             PERFORM 1 FROM sentinel.agent_tokens AS t
                 JOIN sentinel.principals AS p ON p.id = t.principal_id
                 WHERE t.id = a.token_id AND t.principal_id = a.principal_id
-                  AND t.revoked_at IS NULL AND t.expires_at > now() AND p.revoked_at IS NULL
+                  AND t.revoked_at IS NULL AND t.expires_at > clock_timestamp()
+                  AND p.revoked_at IS NULL
                 FOR SHARE OF t, p;
             IF NOT FOUND THEN
                 v_state := 'stale';
@@ -487,10 +493,11 @@ UPGRADE = [
         END IF;
 
         v_claim := uuidv7();
-        v_lease := now() + make_interval(secs => p_lease_seconds);
+        v_claimed := clock_timestamp();
+        v_lease := v_claimed + make_interval(secs => p_lease_seconds);
         UPDATE sentinel.actions AS x
-            SET state = 'applying', state_reason = NULL, claim_id = v_claim, claimed_at = now(),
-                lease_expires_at = v_lease
+            SET state = 'applying', state_reason = NULL, claim_id = v_claim,
+                claimed_at = v_claimed, lease_expires_at = v_lease
             WHERE x.id = a.id;
         PERFORM sentinel.record_action_event(
             a.id, 'action.claimed', 'system', NULL, NULL, NULL,
@@ -545,7 +552,7 @@ UPGRADE = [
         END IF;
         FOR r IN
             SELECT id, plan_hash, claim_id FROM sentinel.actions
-                WHERE state = 'applying' AND lease_expires_at <= now()
+                WHERE state = 'applying' AND lease_expires_at <= clock_timestamp()
                 ORDER BY lease_expires_at
                 LIMIT p_limit
                 FOR UPDATE SKIP LOCKED
@@ -577,7 +584,8 @@ UPGRADE = [
         END IF;
         FOR r IN
             SELECT id, plan_hash FROM sentinel.actions
-                WHERE state IN ('planned', 'pending', 'approved') AND expires_at <= now()
+                WHERE state IN ('planned', 'pending', 'approved')
+                  AND expires_at <= clock_timestamp()
                 ORDER BY expires_at
                 LIMIT p_limit
                 FOR UPDATE SKIP LOCKED
