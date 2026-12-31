@@ -170,9 +170,9 @@ def test_a_consistent_connector_swap_is_still_detected() -> None:
 # --- The size limit ----------------------------------------------------------------------------
 
 
-def body_of_size(size: int) -> PlanBody:
-    """A representative plan padded to exactly ``size`` canonical bytes."""
-    base = representative_body()
+def body_of_size(size: int, base: PlanBody | None = None) -> PlanBody:
+    """A plan (by default the representative one) padded to exactly ``size`` canonical bytes."""
+    base = base or representative_body()
 
     def padded(length: int) -> PlanBody:
         return PlanBody(**{**dict(base), "arguments": {"record_id": "x" * length}})

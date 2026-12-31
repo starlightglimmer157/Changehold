@@ -53,6 +53,15 @@ def _action(conn: Conn, plan: bytes = b'{"op":"update"}') -> tuple[UUID, bytes]:
     return row[0], row[1]
 
 
+@pytest.fixture(autouse=True)
+def _approver(owner: Conn) -> None:
+    """Approvals reference a registered operator (migration 0003)."""
+    owner.execute(
+        "INSERT INTO sentinel.operators (name) VALUES ('constraints-operator')"
+        " ON CONFLICT (name) DO NOTHING"
+    )
+
+
 def _violates(conn: Conn, error: type[Exception], constraint: str, query: Any, params: Any) -> None:
     with pytest.raises(error) as caught:
         conn.execute(query, params)
@@ -202,24 +211,31 @@ def test_plan_hash_is_sha256_of_stored_plan(owner: Conn) -> None:
         )
 
 
-def test_changing_the_plan_changes_its_hash(owner: Conn) -> None:
+def test_the_plan_cannot_be_changed_even_by_the_owner(owner: Conn) -> None:
+    # B1 let the owner rewrite plan_canonical (the hash followed). Since 0003 the plan and its
+    # identity columns are immutable for every role subject to triggers.
     action_id, before = _action(owner, b'{"value":1}')
+    with pytest.raises(errors.RaiseException, match="immutable"):
+        owner.execute(
+            "UPDATE sentinel.actions SET plan_canonical = %s WHERE id = %s",
+            (b'{"value":2}', action_id),
+        )
     row = owner.execute(
-        "UPDATE sentinel.actions SET plan_canonical = %s WHERE id = %s RETURNING plan_hash",
-        (b'{"value":2}', action_id),
+        "SELECT plan_hash FROM sentinel.actions WHERE id = %s", (action_id,)
     ).fetchone()
-    assert row is not None
-    assert row[0] != before
+    assert row == (before,)
 
 
 def test_action_state_must_be_known(owner: Conn) -> None:
-    action_id, _ = _action(owner)
+    principal_id = _principal(owner)
     _violates(
         owner,
         errors.CheckViolation,
         "actions_state_valid",
-        "UPDATE sentinel.actions SET state = 'done' WHERE id = %s",
-        (action_id,),
+        "INSERT INTO sentinel.actions"
+        " (principal_id, token_id, connector, tool, plan_canonical, expires_at, state)"
+        " VALUES (%s, %s, 'postgres', 'postgres.update_customer', '{}', %s, 'done')",
+        (principal_id, _token(owner, principal_id), _later()),
     )
 
 
@@ -267,9 +283,24 @@ def test_connector_and_tool_format(owner: Conn, connector: str, tool: str, const
 # --- Approvals --------------------------------------------------------------------------------
 
 _APPROVE = (
-    "INSERT INTO sentinel.approvals (action_id, plan_hash, decision, operator_id, expires_at)"
-    " VALUES (%s, %s, %s, 'operator@example.test', %s)"
+    "INSERT INTO sentinel.approvals"
+    " (action_id, plan_hash, decision, operator_id, approver_id, expires_at)"
+    " VALUES (%s, %s, %s, 'operator@example.test',"
+    " (SELECT id FROM sentinel.operators WHERE name = 'constraints-operator'), %s)"
 )
+
+
+def test_approver_must_be_a_registered_operator(owner: Conn) -> None:
+    action_id, plan_hash = _action(owner)
+    _violates(
+        owner,
+        errors.ForeignKeyViolation,
+        "approvals_approver_fkey",
+        "INSERT INTO sentinel.approvals"
+        " (action_id, plan_hash, decision, operator_id, approver_id, expires_at)"
+        " VALUES (%s, %s, 'rejected', 'x', %s, NULL)",
+        (action_id, plan_hash, uuid4()),
+    )
 
 
 def test_approval_must_match_the_stored_plan_hash(owner: Conn) -> None:
