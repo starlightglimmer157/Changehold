@@ -15,23 +15,46 @@ The code is in `backend/src/sentinel/actions/` and migration
 (`^[a-z0-9][a-z0-9_.@-]{0,63}$`) and `revoked_at`. `approvals.approver_id` is a foreign key to
 it. `approvals.operator_id` (B1 text) is still filled, with the same UUID as text.
 
-This records *who* approved. It does not prove *that* person approved. There are no passwords
-or sessions until B8. Until then the CLI and internal service code are trusted components: the
-person who runs `approve-action --operator alice` is taken to be `alice`. Anyone who can run the
-CLI already has the backend's database access.
+The registry is **not authentication**. It names whom an approval is attributed to. It does not
+prove that this person approved, and nothing in B5 establishes a human's identity: there are no
+passwords, sessions or signed approvals until B8.
 
-`TrustedOperator` is built only by `operators.load_trusted_operator`, from an identifier given
-on a trusted channel. The approval functions refuse anything else. No code path turns an
-identifier from an agent into an operator, and an agent's principal is not an operator.
-Revocation is immediate: a revoked operator cannot decide, and an approval whose approver is
-revoked before the claim no longer authorises execution.
+**What the database establishes.** An approval row must reference a registered, unrevoked
+operator and the exact stored plan hash, and an action can be decided once. Revocation is
+immediate: a revoked operator cannot decide, and an approval whose approver is revoked before
+the claim no longer authorises execution.
+
+**What it does not establish.** PostgreSQL does not check who is calling. The CLI, the backend
+and any later agent-facing component connect as the same role, `sentinel_app`, and that role can:
+
+- insert operator records (`INSERT (name)` on `sentinel.operators`) and read all of them;
+- execute `decide_action`.
+
+So a compromised component running as `sentinel_app` can register an operator of its own and
+approve a pending action under that new operator's id. It can equally approve under the id of an
+operator that already exists. The foreign key and revocation limit which ids are valid, but not
+who chooses one, so **the database does not prove that a human approved an action.** The same
+holds for `cancel_action`: an agent is identified there only by a token id, which is not secret.
+
+**Accepted limitation until B8.** B5 trusts the CLI and internal service code to say which
+operator is acting. `approve-action --operator alice` is taken at its word, and anyone who can
+run the CLI already holds the backend's database access. `TrustedOperator` and
+`AuthenticatedAgent` are ordinary models: only `operators.load_trusted_operator` and the token
+authenticator are meant to build them, which is a convention and not a control. Code that never
+passes an agent-supplied identifier on as an operator is what keeps agents out of the approval
+path today, and nothing reachable from an agent calls it yet.
+
+This is a **prerequisite for B8 and B10**, tracked under
+[Required before B8 and B10](#required-before-b8-and-b10) below.
 
 Rejected: keeping free-text `operator_id`. Revocation cannot be enforced on free text.
 
 ### 2. Tools must declare their plan data safe to store
 
-`ToolDefinition.plan_data_safe_to_store` is `True`, `False` or absent (`None`). `persist_plan`
-raises `SensitiveDataGateError` and stores nothing unless it is exactly `True`. The fake
+`ToolDefinition.plan_data_safe_to_store` is `True`, `False` or absent (`None`), and only real
+booleans are accepted: `"yes"`, `"true"`, `1` and `"on"` fail validation instead of being read as
+`True`. `persist_plan` raises `SensitiveDataGateError` and stores nothing unless it is exactly
+`True`. The fake
 connector declares `True` for `fake.set_status` and `fake.delete_record`, whose plans hold only
 demo data. `fake.read_record` declares nothing; reads are never stored as actions anyway.
 
@@ -183,7 +206,11 @@ atomically with its write (SPEC §8.3). Revalidation detects drift early; it doe
 that check.
 
 Approval validity defaults to 1 hour, at most 24, and never beyond the plan's expiry, measured
-by PostgreSQL. A plan's `created_at` comes from `SELECT now()` immediately before planning, and
+by PostgreSQL. Every deadline the lifecycle functions compare (plan, approval, agent token, lease)
+uses `clock_timestamp()`, the real current time, and not `now()`. `now()` is the start of the
+transaction, so after a wait for a row lock it can be earlier than the deadline that has since
+passed. An approval's validity and a claim's lease also start from the time they are recorded.
+`create_action` and `cancel_action` still use `now()`; they are not on the claim path. A plan's `created_at` comes from `SELECT now()` immediately before planning, and
 `create_action` accepts it only if it is in the past 5 minutes. That window is what planning may
 take; a plan held back longer must be made again.
 
@@ -194,13 +221,33 @@ take; a plan held back longer must be made again.
   reaches the backend. A forged `approved` row still needs an approval row to pass the claim,
   and a rewritten plan fails the creation-record check, but an owner can forge both. The audit
   trigger has the same limit (0001).
-- **A compromised backend.** The runtime role can call `decide_action` with any registered
-  operator's id, and `claim_action` without the Python revalidation (the database rechecks
-  approval, expiry and identity, not policy, tool or target). It is the trusted component until
-  B8; agents never reach these functions directly.
+- **A compromised component running as `sentinel_app`.** It can register its own operator and
+  approve any pending action under that operator, or approve as an existing operator (decision
+  1). It can also call `claim_action` without the Python revalidation (the database rechecks
+  approval, expiry and identity, not policy, tool or target), finish another worker's claim
+  using a `claim_id` it reads from `actions`, and append audit events of any type. The backend is
+  the trusted component until B8. Agents do not reach these functions today because nothing
+  network-reachable calls them, not because the database stops them.
 - **Exactly-once effects.** At most one apply attempt per action is guaranteed, not that the
   target changed exactly once.
 - **Secret storage.** See decision 2.
+
+## Required before B8 and B10
+
+These are not built in B5 and block any network-reachable approval or agent-facing code:
+
+1. **A separate approval authority, or authenticated approval.** The component that can register
+   operators and approve, reject or cancel as an operator must not share a database identity with
+   anything an agent can reach. One option is a second database role that alone holds `INSERT` on
+   `sentinel.operators` and `EXECUTE` on those functions, removed from `sentinel_app`; the agent
+   side of B10 would then be unable to approve, even if it were compromised. B8 must also
+   authenticate the human (decision 1, SPEC §21.1) so an approval is evidence of a person.
+2. Until then, add **no** HTTP route, MCP tool or other network-reachable code that runs as
+   `sentinel_app` and can reach `decide_action`, `cancel_action` or operator registration.
+
+Also open from the B5 audit and not addressed here: the claim lease has no heartbeat or apply
+timeout, so a live worker can be marked `unknown`; the runtime role can still append arbitrary
+audit events; and `claim_id` is a time-ordered UUID readable by the runtime role.
 
 ## Not yet wired
 

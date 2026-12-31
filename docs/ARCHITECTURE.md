@@ -234,6 +234,8 @@ The open decisions in SPEC §21 remain open and will be recorded in `docs/decisi
 These touch existing code without being settled by it:
 
 - **Human authentication (§21.1).** Approvals reference a registered, revocable operator
-  record (B5), but nothing authenticates the person; the CLI is trusted until B8.
+  record (B5), but nothing authenticates the person; the CLI is trusted until B8. The runtime
+  role can also register operators and approve, so a separate approval authority is required
+  before B8 or B10 ([0006](decisions/0006-action-lifecycle.md#required-before-b8-and-b10)).
 - **Listener separation (§21.2).** The port choice above does not create a security boundary.
 - **Frontend delivery (§21.3).** The Vite proxy is for development only.
