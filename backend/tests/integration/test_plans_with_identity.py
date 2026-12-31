@@ -121,7 +121,7 @@ def test_other_agents_are_denied(database: Database) -> None:
             created_at=datetime.now(UTC),
         )
     # Claiming the owner's identity in the arguments is not even accepted as input.
-    with pytest.raises(InvalidArgumentsError, match="agent: extra_forbidden"):
+    with pytest.raises(InvalidArgumentsError, match=r"\(unknown\): extra_forbidden"):
         plan_tool_call(
             catalogue=catalogue,
             policy=policy,
@@ -162,6 +162,22 @@ def test_production_refuses_a_policy_naming_development_tools(
     monkeypatch.setenv("SENTINEL_ENVIRONMENT", "production")
 
     with pytest.raises(PolicyValidationError, match="unknown tools"), TestClient(create_app()):
+        pass
+
+
+def test_startup_rejects_approval_of_a_read_tool(
+    monkeypatch: pytest.MonkeyPatch, server: Server, migrated_database: str, tmp_path: Path
+) -> None:
+    _app_env(monkeypatch, server, migrated_database)
+    monkeypatch.setenv("SENTINEL_ENVIRONMENT", "development")
+    path = tmp_path / "policy.yaml"
+    path.write_bytes(
+        b"version: 1\nrevision: r\nrules:\n  - id: a\n    agents: [data-agent]\n"
+        b"    tools: [fake.read_record]\n    decision: approve\n"
+    )
+    monkeypatch.setenv("SENTINEL_POLICY_FILE", str(path))
+
+    with pytest.raises(PolicyValidationError, match="read-only tools"), TestClient(create_app()):
         pass
 
 

@@ -156,6 +156,9 @@ and verification fails.
 
 ## What later batches must do
 
+[0005](0005-connector-hardening.md) tightens this record and has the full B5 list, the
+`schema_version` rule and the open sensitive-data issue.
+
 - **B5:**
   - persist `plan_canonical` and the hash;
   - on load, use `load_plan`;

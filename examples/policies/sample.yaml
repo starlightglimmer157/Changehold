@@ -1,14 +1,15 @@
 # Sample Sentinel Gate policy (format version 1). Illustrative agents only.
 # Reference: docs/decisions/0003-policy-engine.md
 #
-# Validate a change before restarting the backend:
-#   python -m sentinel.cli check-policy examples/policies/sample.yaml
+# Validate a change before restarting the backend (from backend/):
+#   python -m sentinel.cli check-policy ../examples/policies/sample.yaml --environment development
 #
 # How decisions are made:
 #   - Anything no rule matches is denied.
 #   - If several rules match, deny beats approve, and approve beats allow.
 #     The order of rules in this file never matters.
 #   - "allow" runs the tool; "approve" waits for a human; "deny" refuses.
+#     Read-only tools cannot use "approve": use "allow" or "deny".
 #   - Names match exactly and case-sensitively. "*" (quoted) means "every agent" or
 #     "every tool", is the only entry in its list, and is accepted only in deny rules.
 #

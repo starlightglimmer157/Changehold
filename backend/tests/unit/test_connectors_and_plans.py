@@ -237,7 +237,7 @@ def test_sample_policy_matches_the_development_catalogue() -> None:
     [
         ({}, "record_id: missing"),
         ({"record_id": "rec-0001"}, "status: missing"),
-        ({"record_id": "rec-0001", "status": "closed", "extra": 1}, "extra: extra_forbidden"),
+        ({"record_id": "rec-0001", "status": "closed", "extra": 1}, "(unknown): extra_forbidden"),
         ({"record_id": 1, "status": "closed"}, "record_id: string_type"),
         ({"record_id": "rec-0001", "status": "Closed"}, "status: literal_error"),
         ({"record_id": "rec-1", "status": "closed"}, "record_id: string_pattern_mismatch"),
@@ -376,7 +376,8 @@ def test_plan_binds_the_authenticated_agent_not_arguments() -> None:
     )
     with pytest.raises(PolicyDeniedError):
         _plan(agent=other)
-    with pytest.raises(InvalidArgumentsError, match="principal_name: extra_forbidden"):
+    # Rejected as an unknown field, and the caller's key name is not repeated back.
+    with pytest.raises(InvalidArgumentsError, match=r"\(unknown\): extra_forbidden"):
         _plan(
             {"record_id": "rec-0001", "status": "closed", "principal_name": "data-agent"},
             agent=other,
