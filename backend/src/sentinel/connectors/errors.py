@@ -34,4 +34,19 @@ class PlanningError(ConnectorError):
 
 
 class ApplyUnavailableError(ConnectorError):
-    """Execution does not exist yet. Nothing was changed."""
+    """This connector cannot apply plans. Nothing was changed."""
+
+
+class PreconditionFailedError(ConnectorError):
+    """A precondition no longer holds, and the connector made no change. The action is stale.
+
+    Raise this only when the connector *knows* nothing changed.
+    """
+
+
+class ApplyFailedError(ConnectorError):
+    """The operation definitely failed, and the connector made no change. The action fails.
+
+    Raise this only when the connector *knows* nothing changed. If the target may have been
+    changed, raise anything else: the executor records ``unknown``.
+    """
