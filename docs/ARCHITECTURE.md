@@ -21,7 +21,7 @@ Human browser ──> React UI ──> admin API ┘        │
 | `identity`, `cli` | Agent identity: tokens, authentication, revocation | **B2 (built)**; humans in B8 |
 | `policy` | Default-deny evaluation | **B3 (built)** |
 | `connectors`, `plans` | Contract, catalogue, fake connector; canonical, hashed plans | **B4 (built)**; real connectors B6, B7 |
-| `actions` | State machine, approval binding, claims | B5 |
+| `actions` | Operators, state machine, approval binding, claims, recovery | **B5 (built)** |
 | `admin` | Human-facing API | B8 |
 | `gateway` | MCP Streamable HTTP | B10 |
 | `audit` | Event history and evidence | B11 |
@@ -71,17 +71,18 @@ with database.transaction() as conn:   # BEGIN
 |---|---|---|---|
 | Bootstrap | `POSTGRES_USER` (superuser) | `db-bootstrap` only | Create roles, set passwords, create the schema |
 | Migrator | `sentinel_migrator` | `db-migrate` only | Own the `sentinel` schema; create and alter tables |
-| Runtime | `sentinel_app` | The backend only | `SELECT`; `INSERT` on chosen columns; nothing else |
+| Runtime | `sentinel_app` | The backend only | `SELECT`; `INSERT` on chosen columns; `EXECUTE` on named functions |
 
 The runtime role cannot update, delete, truncate, create objects, or choose identifiers,
 timestamps or an action's initial state. Each batch that needs more grants the narrowest
 capability in its own migration. B2's revocation is a single-purpose function, not an `UPDATE`
-grant (see below).
+grant (see below). From B5 the runtime role cannot insert actions or approvals directly either
+(migration 0003).
 
 ### Schema
 
 ```text
-principals 1──* agent_tokens 1──* actions 1──0..1 approvals
+principals 1──* agent_tokens 1──* actions 1──0..1 approvals *──1 operators
                      │                │
                      └──* audit_events *──┘   (also: operator, system or anonymous actors)
 ```
@@ -153,7 +154,8 @@ request:  bearer token → AuthenticatedAgent (B2) ─┐
 - **Lifecycle:** `app.state.policy` is loaded once and never changes. Editing the file has no
   effect until a restart.
 
-No route evaluates policy yet. The agent endpoint (B10) and the action engine (B5) will. Details:
+No route evaluates policy yet. The planner (B4) and the executor (B5) do; the agent endpoint
+(B10) will call them. Details:
 [decisions/0003-policy-engine.md](decisions/0003-policy-engine.md).
 
 ## Connectors and plans (`sentinel.connectors`, `sentinel.plans`)
@@ -180,7 +182,7 @@ Dependencies point one way: `plans` uses `identity` and `policy` models, `connec
 `plans` models, and `policy` knows only a list of tool names. At startup the backend builds the
 catalogue, then loads the policy against it. A rule naming an unknown tool stops startup.
 
-`PlanBody.canonical_bytes()` is the value B5 will store in `actions.plan_canonical`, whose B1
+`PlanBody.canonical_bytes()` is the value B5 stores in `actions.plan_canonical`, whose B1
 generated column `plan_hash = sha256(plan_canonical)` equals `Plan.plan_hash`.
 
 ### Hardening (B4.1)
@@ -197,6 +199,30 @@ generated column `plan_hash = sha256(plan_canonical)` equals `Plan.plan_hash`.
 See [decisions/0005-connector-hardening.md](decisions/0005-connector-hardening.md), which also
 lists what B5 must check.
 
+## Actions (`sentinel.actions`)
+
+| Module | Responsibility |
+|---|---|
+| `operators.py` | Register and revoke operators; `load_trusted_operator` for trusted callers only |
+| `store.py` | `submit_tool_call` and `persist_plan` (sensitive-data gate, then `create_action`); `load_action` with every integrity check |
+| `approval.py` | Approve or reject the exact plan hash; cancel |
+| `executor.py` | `Executor`: revalidate, claim, apply, finish; recovery and expiry sweeps |
+| `models.py`, `errors.py` | `TrustedOperator`, `LoadedAction`, `ExecutionResult`, reason codes; errors with fixed code words |
+
+```text
+agent call → plan_tool_call (B4) → gate: tool declares plan data safe to store?
+           → create_action (PostgreSQL derives every column from the plan bytes)
+                allow → planned            approve → pending ──operator──> approved | rejected
+           → Executor.execute: load + verify → revalidate (identity, policy digest, tool,
+             arguments, target) → claim_action (commit) → connector.apply → finish_action
+                applied | stale | failed | unknown        lease lost → unknown, never retried
+```
+
+Migration 0003 adds `operators`, lifecycle and claim columns on `actions`, `approvals.approver_id`,
+the `actions_guard` transition trigger, and the `SECURITY DEFINER` functions that are now the
+only way the runtime role changes actions and approvals. Nothing in the running backend calls
+the executor yet. Details: [decisions/0006-action-lifecycle.md](decisions/0006-action-lifecycle.md).
+
 ## Ports
 
 SPEC §4.4 suggests `8080` for the agent MCP listener and `8081` for the admin API. B0 has one
@@ -207,7 +233,7 @@ listener on `8081`; `8080` is left free for B10.
 The open decisions in SPEC §21 remain open and will be recorded in `docs/decisions/` when settled.
 These touch existing code without being settled by it:
 
-- **Human authentication (§21.1).** Approvals and audit events store the operator as bounded
-  text until B8 defines human accounts.
+- **Human authentication (§21.1).** Approvals reference a registered, revocable operator
+  record (B5), but nothing authenticates the person; the CLI is trusted until B8.
 - **Listener separation (§21.2).** The port choice above does not create a security boundary.
 - **Frontend delivery (§21.3).** The Vite proxy is for development only.

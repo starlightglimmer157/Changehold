@@ -2,6 +2,64 @@
 
 Newest batch goes at the top. Each entry covers the concepts, the decisions and what remains weak.
 
+## B5: Action lifecycle and approval
+
+Decisions: [decisions/0006-action-lifecycle.md](decisions/0006-action-lifecycle.md).
+
+### How an action travels
+
+1. The planner (B4) builds a plan. Before anything is stored, the tool must have declared its
+   plan data safe to store.
+2. PostgreSQL's `create_action` checks the bytes against the hash, reads every column out of the
+   plan itself, and stores `planned` (policy said `allow`) or `pending` (policy said `approve`).
+3. For `pending`, an operator runs `show-action`, reads the plan, and approves that exact hash.
+4. The executor reloads the plan, checks it again against the world as it is now, claims the
+   action in one committed transaction, calls the connector, and records one outcome.
+
+### Concepts
+
+**Approve the bytes, not the id.** An action id names a row; the row could in principle change.
+The approval names the hash of the exact bytes the operator read, and the database refuses an
+approval whose hash differs.
+
+**Derive, don't trust.** The runtime used to insert `tool`, `token_id` and the plan as separate
+values, which could disagree. Now it passes only the plan bytes and their hash, and PostgreSQL
+extracts the columns itself.
+
+**Functions instead of grants.** `UPDATE` on a table lets a role write any value to any row. A
+`SECURITY DEFINER` function does one specific thing with checks built in. Pinning `search_path`
+stops a caller from substituting their own `now()` or `sha256()`.
+
+**State machines in the database.** A trigger rejects any update that is not on the transition
+list, even from the table owner. Code bugs cannot skip `pending` → `approved`.
+
+**Check, then claim, then act.** Checking and claiming are separate steps, so the claim
+rechecks what the database can (approval, expiry, revocation) while holding the row lock. The
+transaction commits before the connector runs, so a slow target never holds a lock.
+
+**Leases detect silence, not death.** A worker that stops reporting may still be working. When
+the lease passes, the action becomes `unknown`, and nothing retries it, because a retry could
+apply the change twice.
+
+**`approved` means a human.** An `allow` decision never pretends to be an approval; it has its
+own state, `planned`, and no approval row.
+
+### What we found while testing
+
+- Under concurrent claims, exactly one of many workers wins; the others see `not_claimable`.
+- A worker whose lease was recovered still reports its outcome. That report is kept in the audit
+  trail as evidence but cannot change `unknown`.
+- With 0003 in place, the table owner can no longer rewrite a stored plan. A B1 test that did so
+  to show the hash changing now asserts the rewrite is refused.
+
+### Limitations
+
+- Operators are records, not logins. Whoever runs the CLI is trusted to be who they say (B8).
+- The "safe to store" flag is the tool author's word. Nothing detects or masks secrets (B6).
+- Any policy edit makes every unexecuted action stale.
+- Nothing calls the executor in the running backend, and `unknown` actions have no
+  reconciliation tooling.
+
 ## B4.1: Hardening connectors and plans
 
 Decisions: [decisions/0005-connector-hardening.md](decisions/0005-connector-hardening.md).

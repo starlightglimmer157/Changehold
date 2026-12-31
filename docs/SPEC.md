@@ -505,6 +505,8 @@ Suggested states:
 
 Allowed transitions must be explicit and enforced in the database/application layer. Invalid transitions must fail.
 
+As implemented in B5 ([decision 0006](decisions/0006-action-lifecycle.md)): an `allow` decision stores a `planned` action that needs no approval; an `approve` decision stores a `pending` action; `deny` stores nothing. `approved` always means an explicit human approval. A PostgreSQL trigger enforces the transition table for every role subject to triggers, and `unknown` is terminal.
+
 ### 10.2 Execution flow
 
 1. Authenticate the agent.
@@ -523,7 +525,7 @@ Allowed transitions must be explicit and enforced in the database/application la
    - current policy decision;
    - tool/schema version;
    - connector preconditions.
-11. Claim the action through one conditional database transition from `approved` to `applying`.
+11. Claim the action through one conditional database transition from `approved` (or, for an `allow` decision, `planned`) to `applying`.
 12. Commit the claim before touching the target.
 13. Invoke the connector apply operation.
 14. Record the resulting state and evidence.
@@ -539,6 +541,8 @@ If the process crashes after the claim and before the outcome is durably recorde
 This means the system provides at-most-once apply attempts, not guaranteed exactly-once effects. The target may have changed even when Sentinel cannot determine the outcome.
 
 For connectors that can provide target-side idempotency or durable operation identifiers, those mechanisms may improve reconciliation, but they must be explicitly designed and tested.
+
+B5 detects an abandoned claim with a lease measured by the database clock (default 10 minutes). An expired lease does not prove that the worker stopped or that the target is unchanged; see [decision 0006](decisions/0006-action-lifecycle.md#6-a-lost-lease-means-unknown-never-a-retry).
 
 ### 10.4 Concurrency
 
@@ -1075,6 +1079,13 @@ The architecture review must explicitly settle:
 10. Which deployment target and VPS configuration will be used for the first public demo.
 
 Do not resolve these by silently choosing convenient defaults. Record the decisions and rationale in `docs/decisions/`.
+
+Status after B5 ([decision 0006](decisions/0006-action-lifecycle.md)):
+
+- 1: partly. Operators are registered identity records that approvals reference and that can be revoked. Authentication is still open for B8; until then the CLI is a trusted component.
+- 6: partly. `unknown` is terminal and never retried or reconciled automatically. The operator procedure for reconciling it is still open for B6 and B7.
+- 7: settled. If the policy digest differs in any way from the plan's, the executor marks the action stale instead of executing it, approved or not, and a new plan and approval are needed; with an unchanged digest the policy is re-evaluated before the claim and must give the same decision, rule and revision.
+- 8: partly. A tool's plans are stored only if the tool declares its plan data safe to store. This is an assertion, not masking or secret detection; masking is still open for B6.
 
 ---
 

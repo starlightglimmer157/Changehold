@@ -3,12 +3,14 @@
 A self-hosted change-control platform for AI agents. The goal: review the change, control the
 execution, verify the outcome. See [docs/SPEC.md](docs/SPEC.md) for the full specification.
 
-> **Status: B4 (connectors and plans).** Agents can be registered and issued revocable,
-> expiring bearer tokens from the command line. The backend can authenticate them, evaluate a
-> default-deny YAML policy, and turn a permitted tool call into a hashed plan describing the
-> exact change. Only a development-only fake connector exists, and nothing is ever executed:
-> there is no approval workflow, real connector or MCP endpoint, and no human login. Sentinel
-> Gate currently protects nothing. Do not expose it to a network.
+> **Status: B5 (action lifecycle).** Agents can be registered and issued revocable, expiring
+> bearer tokens from the command line. The backend can authenticate them, evaluate a
+> default-deny YAML policy, turn a permitted tool call into a hashed plan, store it as an
+> action, and let a registered operator approve or reject that exact plan from the command line.
+> An executor can revalidate, claim and apply an action at most once, but only a test connector
+> can apply anything: the development fake connector refuses, and there is no real connector,
+> MCP endpoint or human login. Operators are identity records, not authenticated users.
+> Sentinel Gate currently protects nothing. Do not expose it to a network.
 
 ## Prerequisites
 
@@ -79,6 +81,9 @@ Add `SENTINEL_DB_MIGRATOR_PASSWORD`, `SENTINEL_DB_APP_PASSWORD`, `SENTINEL_DB_HO
 setup commands above and `docker compose up -d --build --wait`. Your volume and its
 `POSTGRES_USER` stay as they are.
 
+Migration 0003 (B5) refuses to run if `sentinel.actions` or `sentinel.approvals` has rows. No
+earlier batch creates any, so this only matters if you inserted some by hand.
+
 ## Run locally
 
 Start PostgreSQL and set up the database with Compose as above. Then run the backend on the host
@@ -132,6 +137,42 @@ range is 5 minutes to 7 days. Revocation takes effect on the next request.
 
 There is deliberately no HTTP endpoint for these commands until human login exists (B8). See
 [decisions/0002-agent-tokens.md](docs/decisions/0002-agent-tokens.md).
+
+## Operators and actions
+
+Operators are the humans who approve actions. Register them, review an action, and decide on
+the exact plan you read:
+
+```powershell
+docker compose exec backend python -m sentinel.cli register-operator alice
+docker compose exec backend python -m sentinel.cli show-action <action_id>
+docker compose exec backend python -m sentinel.cli approve-action <action_id> <plan_hash> --operator alice
+docker compose exec backend python -m sentinel.cli reject-action <action_id> <plan_hash> --operator alice
+docker compose exec backend python -m sentinel.cli cancel-action <action_id> --operator alice
+docker compose exec backend python -m sentinel.cli revoke-operator <operator_id>
+```
+
+`show-action` verifies the stored plan before printing it, with its `plan_hash`. An approval
+names that hash and is refused if it differs. Approvals last 60 minutes by default
+(`--valid-minutes`, 1 to 1440) and never outlive the plan. After any change to the policy file,
+every action planned under the old file becomes stale when execution is attempted, even if it
+was approved; the agent must plan again.
+
+**An operator is an identity record, not a login.** Until B8 adds authentication, the CLI is
+trusted: anyone who can run it can act as any operator, as they already hold the backend's
+database credentials.
+
+Two maintenance commands mark actions whose time has passed. Run them periodically; nothing
+runs them automatically yet:
+
+```powershell
+docker compose exec backend python -m sentinel.cli expire-actions    # unclaimed and past expiry
+docker compose exec backend python -m sentinel.cli recover-actions   # applying, lease (10 min) passed
+```
+
+`recover-actions` marks such actions `unknown`. They are never retried: the change may or may
+not have happened, and a human must check the target. Rationale:
+[decisions/0006-action-lifecycle.md](docs/decisions/0006-action-lifecycle.md).
 
 ## Policy
 
