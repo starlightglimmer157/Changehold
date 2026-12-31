@@ -4,13 +4,15 @@ import hashlib
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 
 import psycopg
 import pytest
 
 from sentinel.db import repositories
 from sentinel.db.database import Database
-from sentinel.db.models import Action, AgentToken, Principal
+from sentinel.db.models import AgentToken, Principal
+from tests.integration.lifecycle_support import new_operator, scenario
 
 pytestmark = pytest.mark.integration
 
@@ -30,19 +32,6 @@ def _agent(conn: psycopg.Connection[Any]) -> tuple[Principal, AgentToken]:
     return principal, token
 
 
-def _action(conn: psycopg.Connection[Any], plan: bytes = b'{"op":"update"}') -> Action:
-    principal, token = _agent(conn)
-    return repositories.add_action(
-        conn,
-        principal_id=principal.id,
-        token_id=token.id,
-        connector="postgres",
-        tool="postgres.update_customer",
-        plan_canonical=plan,
-        expires_at=_later(),
-    )
-
-
 def test_principal_round_trip(database: Database) -> None:
     with database.transaction() as conn:
         created = repositories.add_principal(conn, name="data-agent")
@@ -55,12 +44,13 @@ def test_principal_round_trip(database: Database) -> None:
 
 
 def test_missing_rows_return_none(database: Database) -> None:
-    unknown = __import__("uuid").uuid4()
+    unknown = uuid4()
     with database.transaction() as conn:
         assert repositories.get_principal(conn, unknown) is None
         assert repositories.get_agent_token(conn, unknown) is None
         assert repositories.get_action(conn, unknown) is None
         assert repositories.get_approval_for_action(conn, unknown) is None
+        assert repositories.get_operator(conn, unknown) is None
 
 
 def test_token_storage_holds_only_the_hash(database: Database, superuser: Any) -> None:
@@ -104,36 +94,45 @@ def test_add_agent_token_accepts_only_a_digest(database: Database, token_hash: A
 
 
 def test_action_round_trip_starts_planned_with_hash(database: Database) -> None:
-    plan = b'{"op":"delete","table":"customers","id":42}'
-    with database.transaction() as conn:
-        action = _action(conn, plan)
-        loaded = repositories.get_action(conn, action.id)
+    run = scenario(database, "allow")
+    submitted = run.submit()
 
-    assert loaded == action
+    with database.transaction() as conn:
+        action = repositories.get_action(conn, submitted.action_id)
+
+    assert action is not None
     assert action.state == "planned"
-    assert action.plan_hash == hashlib.sha256(plan).digest()
+    assert action.plan_hash == hashlib.sha256(action.plan_canonical).digest()
+    assert action.plan_hash.hex() == submitted.plan_hash
 
 
 def test_approval_round_trip(database: Database) -> None:
-    with database.transaction() as conn:
-        action = _action(conn)
-        approval = repositories.add_approval(
-            conn,
-            action_id=action.id,
-            plan_hash=action.plan_hash,
-            decision="approved",
-            operator_id="operator@example.test",
-            expires_at=_later(),
-        )
-        assert repositories.get_approval_for_action(conn, action.id) == approval
+    run = scenario(database, "approve")
+    submitted = run.submit()
+    operator = new_operator(database)
 
+    with database.transaction() as conn:
+        outcome = repositories.decide_action(
+            conn,
+            action_id=submitted.action_id,
+            plan_hash=bytes.fromhex(submitted.plan_hash),
+            operator_id=operator.id,
+            decision="approved",
+            valid_seconds=3600,
+        )
+        approval = repositories.get_approval_for_action(conn, submitted.action_id)
+
+    assert outcome == "approved"
+    assert approval is not None
+    assert approval.approver_id == operator.id
+    assert approval.plan_hash.hex() == submitted.plan_hash
     assert approval.decided_at.utcoffset() == timedelta(0)
 
 
 def test_audit_events_are_listed_oldest_first_and_bounded(database: Database) -> None:
+    submitted = scenario(database, "allow").submit()
     with database.transaction() as conn:
         principal, token = _agent(conn)
-        action = _action(conn)
         types = ["action.requested", "policy.decided", "action.planned"]
         for event_type in types:
             repositories.append_audit_event(
@@ -142,22 +141,23 @@ def test_audit_events_are_listed_oldest_first_and_bounded(database: Database) ->
                 actor_type="agent",
                 principal_id=principal.id,
                 token_id=token.id,
-                action_id=action.id,
+                action_id=submitted.action_id,
                 metadata={"step": event_type},
             )
 
-        events = repositories.list_audit_events_for_action(conn, action.id)
-        first_two = repositories.list_audit_events_for_action(conn, action.id, limit=2)
+        events = repositories.list_audit_events_for_action(conn, submitted.action_id)
+        first_two = repositories.list_audit_events_for_action(conn, submitted.action_id, limit=2)
 
-    assert [event.event_type for event in events] == types
-    assert events[0].metadata == {"step": "action.requested"}
+    # action.created is written by PostgreSQL when the action is created.
+    assert [event.event_type for event in events] == ["action.created", *types]
+    assert events[1].metadata == {"step": "action.requested"}
     assert [event.id for event in first_two] == [event.id for event in events[:2]]
 
 
 @pytest.mark.parametrize("limit", [0, 501])
 def test_audit_listing_rejects_unbounded_limits(database: Database, limit: int) -> None:
     with database.transaction() as conn, pytest.raises(ValueError, match="limit"):
-        repositories.list_audit_events_for_action(conn, __import__("uuid").uuid4(), limit=limit)
+        repositories.list_audit_events_for_action(conn, uuid4(), limit=limit)
 
 
 def test_naive_datetimes_are_rejected(database: Database) -> None:

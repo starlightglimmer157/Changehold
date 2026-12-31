@@ -84,6 +84,8 @@ _TOOLS = (
         effect_class="write",
         guarantee="best_effort",
         arguments=SetStatusArgs,
+        # Record ids and statuses only; demo data, nothing secret.
+        plan_data_safe_to_store=True,
     ),
     ToolDefinition(
         connector="fake",
@@ -92,6 +94,8 @@ _TOOLS = (
         effect_class="destructive",
         guarantee="best_effort",
         arguments=DeleteRecordArgs,
+        # api_key is redacted in the effect and never enters the plan.
+        plan_data_safe_to_store=True,
     ),
 )
 

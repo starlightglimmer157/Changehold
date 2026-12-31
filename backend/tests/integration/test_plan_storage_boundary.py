@@ -1,53 +1,67 @@
-"""B4.1: the plan size limit and hash agree with the B1 table the plan will be stored in."""
+"""The plan size limit and hash agree with the table the plan is stored in.
 
-import secrets
-from datetime import UTC, datetime, timedelta
+Since B5 the runtime role stores plans only through ``sentinel.create_action``, which needs a
+real agent and a recent ``created_at``, so the padded plans are built from a real one.
+"""
+
+from datetime import UTC, datetime
 
 import pytest
 from psycopg import errors
 
+from sentinel.actions.store import database_now
 from sentinel.db import repositories
 from sentinel.db.database import Database
-from sentinel.plans.models import MAX_PLAN_BYTES, load_plan, seal_plan
+from sentinel.plans.models import MAX_PLAN_BYTES, PlanBody, load_plan, seal_plan
+from sentinel.plans.planner import plan_tool_call
+from tests.integration.lifecycle_support import scenario
 from tests.unit.test_plan_integrity import body_of_size
 
 pytestmark = pytest.mark.integration
 
 
-def _store(database: Database, canonical: bytes) -> tuple[bytes, bytes]:
+def _real_body(database: Database) -> PlanBody:
+    run = scenario(database, "approve")
+    plan = plan_tool_call(
+        catalogue=run.catalogue,
+        policy=run.policy,
+        agent=run.agent,
+        tool="ledger.set_status",
+        arguments={"record_id": run.store.add(), "status": "closed"},
+        created_at=database_now(database),
+    )
+    return plan.body
+
+
+def _store(database: Database, canonical: bytes, plan_hash: bytes) -> tuple[bytes, bytes]:
     with database.transaction() as conn:
-        principal = repositories.add_principal(conn, name=f"agent-{secrets.token_hex(4)}")
-        token = repositories.add_agent_token(
-            conn,
-            principal_id=principal.id,
-            token_hash=secrets.token_bytes(32),
-            expires_at=datetime.now(UTC) + timedelta(hours=1),
-        )
-        action = repositories.add_action(
-            conn,
-            principal_id=principal.id,
-            token_id=token.id,
-            connector="fake",
-            tool="fake.set_status",
-            plan_canonical=canonical,
-            expires_at=datetime.now(UTC) + timedelta(hours=1),
-        )
+        action_id = repositories.create_action(conn, plan_canonical=canonical, plan_hash=plan_hash)
     with database.transaction() as conn:
-        stored = repositories.get_action(conn, action.id)
+        stored = repositories.get_action(conn, action_id)
     assert stored is not None
     return stored.plan_canonical, stored.plan_hash
 
 
 def test_the_largest_allowed_plan_round_trips_through_postgresql(database: Database) -> None:
-    plan = seal_plan(body_of_size(MAX_PLAN_BYTES))
+    plan = seal_plan(body_of_size(MAX_PLAN_BYTES, _real_body(database)))
+    canonical = plan.body.canonical_bytes()
+    assert len(canonical) == MAX_PLAN_BYTES
 
-    canonical, stored_hash = _store(database, plan.body.canonical_bytes())
+    stored_canonical, stored_hash = _store(database, canonical, bytes.fromhex(plan.plan_hash))
 
     assert stored_hash.hex() == plan.plan_hash
-    assert load_plan(canonical, stored_hash.hex()) == plan
+    assert load_plan(stored_canonical, stored_hash.hex()) == plan
 
 
 def test_postgresql_refuses_one_byte_more(database: Database) -> None:
-    oversized = body_of_size(MAX_PLAN_BYTES + 1).canonical_bytes()
-    with pytest.raises(errors.CheckViolation, match="actions_plan_size"):
-        _store(database, oversized)
+    import hashlib  # noqa: PLC0415
+
+    oversized = body_of_size(MAX_PLAN_BYTES + 1, _real_body(database)).canonical_bytes()
+    with pytest.raises(errors.InvalidParameterValue, match="plan_too_large"):
+        _store(database, oversized, hashlib.sha256(oversized).digest())
+
+
+def test_created_at_is_the_database_clock(database: Database) -> None:
+    before = database_now(database)
+    body = _real_body(database)
+    assert before <= body.created_at <= datetime.now(UTC)

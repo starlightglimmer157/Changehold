@@ -83,6 +83,8 @@ are stored, what an approver sees, and how the hash still binds them.
 
 ## Required in B5
 
+B5 implements these; see [0006](0006-action-lifecycle.md) for how, and for what remains open.
+
 1. Build every `actions` column from a sealed plan. Nothing in the database ties `principal_id`,
    `token_id`, `connector`, `tool` or `expires_at` to `plan_canonical`.
 2. Take the plan's `created_at` from the database clock, in the same transaction.

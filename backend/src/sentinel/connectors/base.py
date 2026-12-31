@@ -7,13 +7,22 @@ anything:
 - ``resolve()``: which target and resources the call refers to, in canonical form.
 - ``plan()``: what exactly would change, and what must still hold when it is applied.
 
-``apply()`` is reserved. In B4 it always raises; real connectors (B6, B7) implement it.
+``apply()`` performs the planned change. It is called only by the action executor, with a plan
+loaded from storage and revalidated, after the action has been claimed. The base implementation
+raises ``ApplyUnavailableError``; real connectors (B6, B7) override it.
+
+``apply()`` reports its outcome precisely:
+
+- return ``ApplyResult``: the change was made;
+- raise ``PreconditionFailedError``: a precondition no longer holds and nothing changed;
+- raise ``ApplyFailedError`` or ``ApplyUnavailableError``: it failed and nothing changed;
+- raise anything else: the outcome is uncertain, and the action becomes ``unknown``.
 """
 
 from abc import ABC, abstractmethod
-from typing import Any, ClassVar, NoReturn
+from typing import Annotated, Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from sentinel.connectors.errors import ApplyUnavailableError
 from sentinel.plans.canonical import canonical_json, sha256_hex
@@ -25,7 +34,16 @@ from sentinel.plans.models import (
     Plan,
     ProposedChange,
     Resolution,
+    ResourceRef,
 )
+
+
+class ApplyResult(BaseModel):
+    """Evidence that a change was made: which resources it touched. No values."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    affected: Annotated[tuple[ResourceRef, ...], Field(max_length=100)]
 
 
 class ToolArguments(BaseModel):
@@ -49,6 +67,12 @@ class ToolDefinition(BaseModel):
     guarantee: GuaranteeLevel
     arguments: type[ToolArguments]
     schema_version: int = 1
+    # The tool author's assertion that everything this tool's plans can contain (arguments,
+    # before/after values, precondition values) is safe to store in clear text in the database
+    # and audit trail. It is not secret detection. Sentinel refuses to store plans for a tool
+    # unless this is explicitly True (decision 0006). Absent means "not declared". Only a real
+    # bool or None is accepted: "yes", "true", 1 and "on" are rejected, not coerced to True.
+    plan_data_safe_to_store: StrictBool | None = None
 
     @property
     def name(self) -> str:
@@ -93,6 +117,7 @@ class Connector(ABC):
         self, tool: ToolDefinition, arguments: ToolArguments, resolution: Resolution
     ) -> ProposedChange: ...
 
-    def apply(self, plan: Plan) -> NoReturn:
-        """Not available in B4. Raising, rather than pretending, keeps every caller honest."""
-        raise ApplyUnavailableError("applying plans is not implemented yet; nothing was changed")
+    def apply(self, plan: Plan) -> ApplyResult:
+        """Unavailable unless a connector overrides it. Raising, rather than pretending,
+        keeps every caller honest."""
+        raise ApplyUnavailableError("this connector cannot apply plans; nothing was changed")

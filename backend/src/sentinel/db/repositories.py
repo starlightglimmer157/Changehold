@@ -5,13 +5,14 @@ Each function runs fixed, parameterized SQL on a connection the caller obtained 
 decides. They hold no business rules. Workflows such as token validation (B2) and state
 transitions (B5) belong to their own modules and call these functions.
 
-Integrity is enforced by the schema (constraints and grants), not here. These functions add
-checks only where PostgreSQL would otherwise silently accept bad input: naive datetimes (read as
-UTC) and text passed as a token hash (cast to bytea).
+Integrity is enforced by the schema (constraints, grants, the action state trigger and the
+lifecycle functions of migration 0003), not here. These functions add checks only where
+PostgreSQL would otherwise silently accept bad input: naive datetimes (read as UTC) and text
+passed as a token hash (cast to bytea).
 """
 
 from datetime import datetime
-from typing import Any
+from typing import Any, LiteralString
 from uuid import UUID
 
 from psycopg import Connection
@@ -25,6 +26,9 @@ from sentinel.db.models import (
     Approval,
     ApprovalDecision,
     AuditEvent,
+    ClaimResult,
+    Operator,
+    OperatorRevocation,
     Principal,
     TokenAuthRecord,
     TokenRevocation,
@@ -146,74 +150,165 @@ def revoke_agent_token(conn: Connection[Any], token_id: UUID) -> TokenRevocation
         return cur.fetchone()
 
 
-# --- Actions ------------------------------------------------------------------------------
+# --- Operators ----------------------------------------------------------------------------
 
 
-def add_action(
-    conn: Connection[Any],
-    *,
-    principal_id: UUID,
-    token_id: UUID,
-    connector: str,
-    tool: str,
-    plan_canonical: bytes,
-    expires_at: datetime,
-) -> Action:
-    """Store a plan. The new action is always ``planned``; PostgreSQL computes ``plan_hash``."""
-    _require_aware(expires_at, "expires_at")
-    with conn.cursor(row_factory=class_row(Action)) as cur:
+def add_operator(conn: Connection[Any], *, name: str) -> Operator:
+    with conn.cursor(row_factory=class_row(Operator)) as cur:
         cur.execute(
-            "INSERT INTO sentinel.actions"
-            " (principal_id, token_id, connector, tool, plan_canonical, expires_at)"
-            " VALUES (%s, %s, %s, %s, %s, %s)"
-            " RETURNING id, principal_id, token_id, connector, tool, state, plan_canonical,"
-            " plan_hash, created_at, expires_at",
-            (principal_id, token_id, connector, tool, plan_canonical, expires_at),
+            "INSERT INTO sentinel.operators (name) VALUES (%s)"
+            " RETURNING id, name, created_at, revoked_at",
+            (name,),
         )
         return _one(cur.fetchone())
+
+
+def get_operator(conn: Connection[Any], operator_id: UUID) -> Operator | None:
+    with conn.cursor(row_factory=class_row(Operator)) as cur:
+        cur.execute(
+            "SELECT id, name, created_at, revoked_at FROM sentinel.operators WHERE id = %s",
+            (operator_id,),
+        )
+        return cur.fetchone()
+
+
+def get_operator_by_name(conn: Connection[Any], name: str) -> Operator | None:
+    with conn.cursor(row_factory=class_row(Operator)) as cur:
+        cur.execute(
+            "SELECT id, name, created_at, revoked_at FROM sentinel.operators WHERE name = %s",
+            (name,),
+        )
+        return cur.fetchone()
+
+
+def revoke_operator(conn: Connection[Any], operator_id: UUID) -> OperatorRevocation | None:
+    with conn.cursor(row_factory=class_row(OperatorRevocation)) as cur:
+        cur.execute(
+            "SELECT operator_revoked_at AS revoked_at, newly_revoked"
+            " FROM sentinel.revoke_operator(%s)",
+            (operator_id,),
+        )
+        return cur.fetchone()
+
+
+# --- Actions ------------------------------------------------------------------------------
+# The runtime role cannot write actions or approvals directly (migration 0003). Every change
+# below is one call to a SECURITY DEFINER function that checks state, hash and identity inside
+# the row lock. Functions return an outcome word for expected results and raise
+# InvalidParameterValue (22023) with a code word for invalid input.
+
+
+def _outcome(conn: Connection[Any], query: LiteralString, params: tuple[Any, ...]) -> str:
+    row = conn.execute(query, params).fetchone()
+    if row is None or not isinstance(row[0], str):
+        raise RuntimeError("lifecycle function returned no outcome")
+    return row[0]
+
+
+def create_action(conn: Connection[Any], *, plan_canonical: bytes, plan_hash: bytes) -> UUID:
+    """Store a sealed plan. PostgreSQL derives every column from the bytes."""
+    row = conn.execute(
+        "SELECT sentinel.create_action(%s, %s)", (plan_canonical, plan_hash)
+    ).fetchone()
+    if row is None or not isinstance(row[0], UUID):
+        raise RuntimeError("create_action returned no id")
+    return row[0]
 
 
 def get_action(conn: Connection[Any], action_id: UUID) -> Action | None:
     with conn.cursor(row_factory=class_row(Action)) as cur:
         cur.execute(
             "SELECT id, principal_id, token_id, connector, tool, state, plan_canonical,"
-            " plan_hash, created_at, expires_at FROM sentinel.actions WHERE id = %s",
+            " plan_hash, created_at, expires_at, requires_approval, state_changed_at,"
+            " state_reason, claim_id, claimed_at, lease_expires_at"
+            " FROM sentinel.actions WHERE id = %s",
             (action_id,),
         )
         return cur.fetchone()
 
 
-# --- Approvals ----------------------------------------------------------------------------
+def get_created_plan_hash(conn: Connection[Any], action_id: UUID) -> str | None:
+    """The plan hash recorded in the append-only ``action.created`` audit event."""
+    row = conn.execute(
+        "SELECT metadata ->> 'plan_hash' FROM sentinel.audit_events"
+        " WHERE action_id = %s AND event_type = 'action.created'"
+        " ORDER BY created_at, id LIMIT 1",
+        (action_id,),
+    ).fetchone()
+    return None if row is None else row[0]
 
 
-def add_approval(
+def decide_action(
     conn: Connection[Any],
     *,
     action_id: UUID,
     plan_hash: bytes,
+    operator_id: UUID,
     decision: ApprovalDecision,
-    operator_id: str,
-    expires_at: datetime | None,
-) -> Approval:
-    """Record a decision. The schema rejects a hash the action does not store, and a second
-    decision for the same action. Checking the action's state is B5's job."""
-    _require_aware(expires_at, "expires_at")
-    with conn.cursor(row_factory=class_row(Approval)) as cur:
+    valid_seconds: int | None,
+) -> str:
+    return _outcome(
+        conn,
+        "SELECT sentinel.decide_action(%s, %s, %s, %s, %s)",
+        (action_id, plan_hash, operator_id, decision, valid_seconds),
+    )
+
+
+def invalidate_action(conn: Connection[Any], *, action_id: UUID, state: str, reason: str) -> str:
+    return _outcome(
+        conn, "SELECT sentinel.invalidate_action(%s, %s, %s)", (action_id, state, reason)
+    )
+
+
+def cancel_action(
+    conn: Connection[Any],
+    *,
+    action_id: UUID,
+    operator_id: UUID | None = None,
+    token_id: UUID | None = None,
+) -> str:
+    return _outcome(
+        conn, "SELECT sentinel.cancel_action(%s, %s, %s)", (action_id, operator_id, token_id)
+    )
+
+
+def claim_action(conn: Connection[Any], *, action_id: UUID, lease_seconds: int) -> ClaimResult:
+    with conn.cursor(row_factory=class_row(ClaimResult)) as cur:
         cur.execute(
-            "INSERT INTO sentinel.approvals"
-            " (action_id, plan_hash, decision, operator_id, expires_at)"
-            " VALUES (%s, %s, %s, %s, %s)"
-            " RETURNING id, action_id, plan_hash, decision, operator_id, decided_at, expires_at",
-            (action_id, plan_hash, decision, operator_id, expires_at),
+            "SELECT outcome, claim_id, lease_expires_at FROM sentinel.claim_action(%s, %s)",
+            (action_id, lease_seconds),
         )
         return _one(cur.fetchone())
+
+
+def finish_action(
+    conn: Connection[Any], *, action_id: UUID, claim_id: UUID, state: str, reason: str
+) -> str:
+    return _outcome(
+        conn,
+        "SELECT sentinel.finish_action(%s, %s, %s, %s)",
+        (action_id, claim_id, state, reason),
+    )
+
+
+def recover_abandoned_actions(conn: Connection[Any], *, limit: int) -> int:
+    row = conn.execute("SELECT sentinel.recover_abandoned_actions(%s)", (limit,)).fetchone()
+    return 0 if row is None else int(row[0])
+
+
+def expire_due_actions(conn: Connection[Any], *, limit: int) -> int:
+    row = conn.execute("SELECT sentinel.expire_due_actions(%s)", (limit,)).fetchone()
+    return 0 if row is None else int(row[0])
+
+
+# --- Approvals ----------------------------------------------------------------------------
 
 
 def get_approval_for_action(conn: Connection[Any], action_id: UUID) -> Approval | None:
     with conn.cursor(row_factory=class_row(Approval)) as cur:
         cur.execute(
-            "SELECT id, action_id, plan_hash, decision, operator_id, decided_at, expires_at"
-            " FROM sentinel.approvals WHERE action_id = %s",
+            "SELECT id, action_id, plan_hash, decision, operator_id, approver_id, decided_at,"
+            " expires_at FROM sentinel.approvals WHERE action_id = %s",
             (action_id,),
         )
         return cur.fetchone()
