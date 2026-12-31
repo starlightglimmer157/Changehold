@@ -22,7 +22,7 @@ raises ``ApplyUnavailableError``; real connectors (B6, B7) override it.
 from abc import ABC, abstractmethod
 from typing import Annotated, Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from sentinel.connectors.errors import ApplyUnavailableError
 from sentinel.plans.canonical import canonical_json, sha256_hex
@@ -70,8 +70,9 @@ class ToolDefinition(BaseModel):
     # The tool author's assertion that everything this tool's plans can contain (arguments,
     # before/after values, precondition values) is safe to store in clear text in the database
     # and audit trail. It is not secret detection. Sentinel refuses to store plans for a tool
-    # unless this is explicitly True (decision 0006). Absent means "not declared".
-    plan_data_safe_to_store: bool | None = None
+    # unless this is explicitly True (decision 0006). Absent means "not declared". Only a real
+    # bool or None is accepted: "yes", "true", 1 and "on" are rejected, not coerced to True.
+    plan_data_safe_to_store: StrictBool | None = None
 
     @property
     def name(self) -> str:
